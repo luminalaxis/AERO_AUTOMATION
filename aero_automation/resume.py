@@ -20,13 +20,19 @@ from .config import ConfigError, ProjectConfig
 from .meshing import MIN_OQ
 from .report import REPORT_HTML, REPORT_PDF, solved_mesh_info
 from .results import parse_report_file
-from .runner import (IS_WINDOWS, JOURNAL_NAME, LOG_NAME, STATUS_NAME, TRANSCRIPT_NAME, _kill_tree, _posix, _scan_errors,
+from .runner import (IS_WINDOWS, JOURNAL_NAME, LOG_NAME, PARAMS_NAME, STATUS_NAME, TRANSCRIPT_NAME, _kill_tree, _posix, _scan_errors,
                      build_command, read_status, write_export_journal)
 
 WORK_DIR = "_resume"
 BACKUP_DIR = "_resume_backup"
 LOCK_NAME = "_resume.lock"
 READ_EXPORT = f'/file/read-journal "{EXPORT_JOURNAL}"'  # 뒤에 빈 줄 필요: Fluent은 빈 줄까지 파일 이름으로 읽는다
+
+
+def saved_device(case: Case) -> str:
+    """이 케이스를 푼 장치. gpu면 저장된 결과가 3D라 3D로 열어야 한다 (예전 기록에는 없음 = cpu)."""
+    path = case.dir / PARAMS_NAME
+    return json.loads(path.read_text(encoding="utf-8")).get("device", "cpu") if path.is_file() else "cpu"
 
 
 def _saved_case(case: Case) -> Path:
@@ -135,6 +141,9 @@ def resume_case(cfg: ProjectConfig, case: Case, iterations: int = 0) -> None:
 
 def _resume(cfg: ProjectConfig, case: Case, iterations: int) -> None:
     status = read_status(case)
+    extruded = saved_device(case) == "gpu"
+    if cfg.solver.device == "gpu" and not extruded:
+        raise ConfigError(f"{case.name}: CPU(2D)로 푼 케이스라 GPU로 이어서 처리할 수 없습니다. --device cpu 를 쓰세요.")
     if iterations:
         oq = (solved_mesh_info(case) or {}).get("min_orthogonal_quality")
         if oq is None or oq < MIN_OQ:
@@ -147,10 +156,10 @@ def _resume(cfg: ProjectConfig, case: Case, iterations: int) -> None:
         shutil.rmtree(old, ignore_errors=True)
     work.mkdir(exist_ok=True)
     (work / JOURNAL_NAME).write_text(journal, encoding="utf-8")
-    export = write_export_journal(cfg, case, work)
+    export = write_export_journal(cfg, case, work, extruded)
     start = time.monotonic()
     with (work / LOG_NAME).open("w", encoding="utf-8", errors="replace") as f:
-        proc = subprocess.Popen(build_command(cfg, case), cwd=work, stdout=f, stderr=subprocess.STDOUT,
+        proc = subprocess.Popen(build_command(cfg, case, extruded), cwd=work, stdout=f, stderr=subprocess.STDOUT,
                                 **({} if IS_WINDOWS else {"start_new_session": True}))
         try:
             code = proc.wait(cfg.solver.timeout_minutes * 60 if cfg.solver.timeout_minutes else None)

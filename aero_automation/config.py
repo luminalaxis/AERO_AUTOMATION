@@ -45,6 +45,8 @@ class SolverConfig:
     kind: str = "fluent"  # "fluent" 또는 "custom"
     executable: str | None = None  # 비우면 AWP_ROOTxxx 환경변수로 자동 탐색
     mode: str = "3ddp"  # Fluent: 2d, 2ddp, 3d, 3ddp
+    device: str = "cpu"  # "cpu" 또는 "gpu" (명령의 --device가 우선). gpu는 2D 단면을 한 셀 두께 3D로 바꿔 푼다
+    gpu_mode: str = "3ddp"  # device = "gpu"일 때: 3ddp(배정밀도) 또는 3d(단정밀도, 메모리를 덜 씀)
     processes: int = 4
     gui: bool = False
     graphics: bool = False  # Fluent 이미지 저장 시 true (Windows: -hidden, Linux: -gu -driver null)
@@ -114,6 +116,8 @@ def load_config(path: str | Path) -> ProjectConfig:
     solver = SolverConfig(**data.get("solver", {}))
     if solver.kind not in ("fluent", "custom"):
         raise ConfigError(f"[solver] kind는 'fluent' 또는 'custom'이어야 합니다: {solver.kind!r}")
+    if solver.device not in ("cpu", "gpu"):
+        raise ConfigError(f"[solver] device는 'cpu' 또는 'gpu'여야 합니다: {solver.device!r}")
     if solver.kind == "custom" and not solver.command:
         raise ConfigError("[solver] kind='custom'이면 command를 지정해야 합니다.")
 

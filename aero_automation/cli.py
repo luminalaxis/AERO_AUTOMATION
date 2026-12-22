@@ -40,6 +40,8 @@ from .runner import build_command, ensure_meshes, mark_screened, prepare_case, r
 
 def _load(args):
     cfg = load_config(args.config)
+    if args.device:
+        cfg.solver.device = args.device
     cases = partition_cases(filter_cases(build_cases(cfg), args.only), getattr(args, "part", None))
     if not cases:
         raise ConfigError("조건에 맞는 케이스가 없습니다.")
@@ -607,6 +609,8 @@ def main(argv=None) -> int:
                        help="케이스/그룹 이름 필터 (와일드카드 가능, 예: 'M0.3*')")
         p.add_argument("--part", metavar="K/N",
                        help="형상 단위로 N등분한 K번째 몫만 (팀원 분담용, 예: 1/4)")
+        p.add_argument("--device", choices=["cpu", "gpu"],
+                       help="이 PC에서 쓸 해석 장치 (기본: [solver] device, 없으면 cpu). gpu는 NVIDIA GPU와 k-ω SST만")
         p.set_defaults(func=func)
         return p
 

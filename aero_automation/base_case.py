@@ -17,9 +17,10 @@ import numpy as np
 from .casedata import section_lines
 from .cases import Case
 from .config import ConfigError, ProjectConfig, safe_name
+from .extrude import THICKNESS, ensure_extruded
 from .geometry import Geometry, build_geometry, n_flaps
 from .meshing import INFO_FILE
-from .runner import IS_WINDOWS, _kill_tree, ensure_meshes, find_fluent, log
+from .runner import IS_WINDOWS, _kill_tree, check_device, ensure_meshes, find_fluent, log
 
 WORK_DIR = "_base_case"
 TURBULENCE_MODELS = {"transition-sst": ("transition-sst", None), "kw-sst": ("k-omega", "sst")}
@@ -77,7 +78,7 @@ def base_settings(zones: list[str], params: dict) -> dict:
         "moving": [z for z in zones if z == "ground"],
         # box 영역의 위·아래는 미끄럼 벽, 지면 영역의 위(top)는 메쉬에서 이미 symmetry
         "slip": [z for z in ("top", "bottom") if z in zones and "ground" not in zones],
-        "reports": reports, "residual": 1e-6,
+        "reports": reports, "residual": 1e-6, "mesh": "mesh.msh", "surfaces": [], "z": 0.0,
     }
 
 
@@ -88,7 +89,7 @@ result = {{"ok": False}}
 try:
     s = solver.settings
     setup, sol = s.setup, s.solution
-    s.file.read(file_type="mesh", file_name="mesh.msh")
+    s.file.read(file_type="mesh", file_name=cfg["mesh"])
     setup.models.viscous.model = cfg["model"]
     if cfg["model_option"]:
         setup.models.viscous.k_omega_model = cfg["model_option"]
@@ -141,12 +142,14 @@ try:
     for name, fld in (("contour-pressure", "pressure-coefficient"), ("contour-velocity", "velocity-magnitude")):
         g.contour.create(name)
         g.contour[name].field = fld
+        if cfg["surfaces"]:
+            g.contour[name].surfaces_list = cfg["surfaces"]
     views = g.views
     for name, (x, y, w, h) in cfg["views"].items():
         cam = views.camera
         cam.projection = "orthographic"
-        cam.target = [x, y, 0]
-        cam.position = [x, y, 1]
+        cam.target = [x, y, cfg["z"]]
+        cam.position = [x, y, cfg["z"] + 1]
         cam.up_vector = [0, 1, 0]
         cam.field = [w, h]
         views.save_view(view_name=name)
@@ -175,7 +178,8 @@ def base_script(settings: dict) -> str:
 
 def _run_fluent(cfg: ProjectConfig, work: Path) -> None:
     exe = cfg.solver.executable or find_fluent()
-    cmd = [exe, cfg.solver.mode, f"-t{cfg.solver.processes}", "-py", "-i", "base.py",
+    mode = "3ddp" if cfg.solver.device == "gpu" else cfg.solver.mode  # 설정만 하므로 3D도 CPU로 연다
+    cmd = [exe, mode, f"-t{cfg.solver.processes}", "-py", "-i", "base.py",
            *(["-hidden", "-wait"] if IS_WINDOWS else ["-gu", "-driver", "null"])]
     with (work / "fluent.log").open("w", encoding="utf-8") as f:
         proc = subprocess.Popen(cmd, cwd=work, stdout=f, stderr=subprocess.STDOUT,
@@ -211,6 +215,7 @@ def create_base_case(cfg: ProjectConfig, case: Case, target: Path, force: bool =
     if target.exists() and not force:
         log(f"{target.name}: 이미 있음 (다시 만들려면 --force)")
         return False
+    check_device(cfg, [case])
     if errors := ensure_meshes(cfg, [case]):
         raise ConfigError(next(iter(errors.values())))
     zones = list(json.loads((case.mesh.dir / INFO_FILE).read_text(encoding="utf-8"))["zones"])
@@ -219,7 +224,11 @@ def create_base_case(cfg: ProjectConfig, case: Case, target: Path, force: bool =
     work = cfg.output_dir / WORK_DIR / safe_name(target.name)
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(case.mesh.mesh_file, work / "mesh.msh")
+    mesh_file = case.mesh.mesh_file
+    if cfg.solver.device == "gpu":
+        mesh_file = ensure_extruded(mesh_file)
+        settings |= {"mesh": mesh_file.name, "surfaces": ["side-b"], "z": THICKNESS}
+    shutil.copy2(mesh_file, work / settings["mesh"])
     (work / "settings.json").write_text(json.dumps(settings, indent=1), encoding="utf-8")
     (work / "base.py").write_text(base_script(settings), encoding="utf-8")
     log(f"{target.name}: Fluent로 만드는 중 (형상 {case.mesh.name})")

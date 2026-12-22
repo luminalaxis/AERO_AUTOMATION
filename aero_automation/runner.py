@@ -19,6 +19,7 @@ from pathlib import Path
 from .casedata import EXPORT_FILES, EXPORT_JOURNAL, export_journal
 from .cases import Case
 from .config import ConfigError, ProjectConfig
+from .extrude import MESH_3D, ensure_extruded
 from .template import render
 
 IS_WINDOWS = os.name == "nt"
@@ -57,7 +58,8 @@ def case_variables(cfg: ProjectConfig, case: Case) -> dict:
         "nprocs": cfg.solver.processes,
     }
     if case.mesh is not None:
-        variables["mesh_file"] = _posix(case.mesh.mesh_file)
+        path = case.mesh.mesh_file
+        variables["mesh_file"] = _posix(path.with_name(MESH_3D) if cfg.solver.device == "gpu" else path)
         variables["mesh_name"] = case.mesh.name
     return variables
 
@@ -155,7 +157,14 @@ def find_fluent() -> str:
     )
 
 
-def build_command(cfg: ProjectConfig, case: Case) -> list[str]:
+def check_device(cfg: ProjectConfig, cases: list[Case]) -> None:
+    if cfg.solver.device == "gpu" and (bad := [c for c in cases if c.params.get("turbulence_model") == "transition-sst"]):
+        raise ConfigError(f"Fluent GPU 솔버는 transition-sst를 지원하지 않습니다 (케이스 {len(bad)}개, 예: {bad[0].name}). "
+                          "이 케이스는 --device cpu 로 풀거나 --only 로 빼세요.")
+
+
+def build_command(cfg: ProjectConfig, case: Case, extruded: bool = False) -> list[str]:
+    """extruded: GPU로 푼(3D) 케이스를 CPU에서 다시 여는 경우."""
     s = cfg.solver
     if s.kind == "custom":
         variables = {
@@ -167,7 +176,10 @@ def build_command(cfg: ProjectConfig, case: Case) -> list[str]:
         return [render(part, variables, "[solver] command") for part in s.command]
 
     exe = s.executable or find_fluent()
-    cmd = [exe, s.mode, f"-t{s.processes}", "-i", JOURNAL_NAME]
+    if s.device == "gpu":
+        cmd = [exe, s.gpu_mode, "-t1", "-gpu", "-i", JOURNAL_NAME]
+    else:
+        cmd = [exe, "3ddp" if extruded else s.mode, f"-t{s.processes}", "-i", JOURNAL_NAME]
     if s.graphics and not s.gui:
         # GUI 없이 그래픽 기능만 살려 save-picture 가능하게
         cmd += ["-hidden"] if IS_WINDOWS else ["-gu", "-driver", "null"]
@@ -186,19 +198,19 @@ def prepare_case(cfg: ProjectConfig, case: Case, template_text: str | None = Non
     journal_path = case.dir / JOURNAL_NAME
     journal_path.write_text(journal, encoding="utf-8")
     (case.dir / PARAMS_NAME).write_text(
-        json.dumps({"name": case.name, "group": case.group, "params": case.params,
+        json.dumps({"name": case.name, "group": case.group, "params": case.params, "device": cfg.solver.device,
                     "base_case_sha1": _base_case_hash(cfg, case)}, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
     return journal_path
 
 
-def write_export_journal(cfg: ProjectConfig, case: Case, folder: Path) -> Path:
+def write_export_journal(cfg: ProjectConfig, case: Case, folder: Path, extruded: bool) -> Path:
     from .geometry import build_geometry
 
     path = folder / EXPORT_JOURNAL
     geom = build_geometry(case.mesh.geometry_params, cfg.root)
-    path.write_text(export_journal(geom, case.mesh.settings.chord), encoding="utf-8")
+    path.write_text(export_journal(geom, case.mesh.settings.chord, extruded), encoding="utf-8")
     return path
 
 
@@ -327,8 +339,10 @@ def run_case(cfg: ProjectConfig, case: Case, template_text: str | None = None,
         return RunResult(case, "failed", msg)
     journal = prepare_case(cfg, case, template_text)
     if case.mesh is not None:
+        if cfg.solver.device == "gpu":
+            ensure_extruded(case.mesh.mesh_file)
         if EXPORT_JOURNAL in journal.read_text(encoding="utf-8"):
-            write_export_journal(cfg, case, case.dir)
+            write_export_journal(cfg, case, case.dir, cfg.solver.device == "gpu")
         # 메쉬 폴더는 나중에 다시 만들어질 수 있으므로, 이 해석에 쓴 메쉬의 품질 기록을 케이스에 남긴다
         from .meshing import INFO_FILE
 
@@ -390,6 +404,7 @@ def run_case(cfg: ProjectConfig, case: Case, template_text: str | None = None,
 
 def run_all(cfg: ProjectConfig, cases: list[Case], force: bool = False,
             max_parallel: int | None = None) -> list[RunResult]:
+    check_device(cfg, cases)
     template_text = cfg.template.read_text(encoding="utf-8")
     ensure_meshes(cfg, [c for c in cases if force or read_status(c).get("state") != "done"])
     workers = max(1, max_parallel or cfg.max_parallel)

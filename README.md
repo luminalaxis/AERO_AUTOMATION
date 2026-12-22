@@ -207,6 +207,30 @@ aero-auto run --priority
 `result.cas.h5`까지 저장하면 디스크 약 68 GB(result 파일을 셀당 200 B로 잡은 추정), 케이스당 3~10분이면 동시 1개 기준 7~24일입니다. 그래서 위 5번의 파일럿 시간으로 일정을 다시 잡고, 필요하면 `-j`(라이선스·코어),
 힘계수 수렴 조건(베이스 케이스 문서 8번), `--limit`로 나눠 실행을 조합하세요.
 
+## 여러 PC에서 CPU/GPU 골라 돌리기 (`--device`)
+
+같은 프로젝트를 PC마다 다른 장치로 풀 수 있습니다. `--part K/N`으로 형상을 나누고 `--device`로 장치를 고릅니다.
+
+```bash
+aero-auto base-case --device gpu
+```
+
+```bash
+aero-auto run --priority --part 1/2 --device gpu
+```
+
+```bash
+aero-auto run --priority --part 2/2 --device cpu
+```
+
+- `--device`가 없으면 `[solver] device`를, 그것도 없으면 `cpu`를 씁니다. GUI는 실행 탭의 "해석 장치"에서 고릅니다.
+- **GPU 조건:** NVIDIA GPU와 `turbulence_model = "kw-sst"`. Fluent GPU 솔버는 Transition SST와 2D를 지원하지 않습니다.
+- **GPU로 푸는 방법:** 2D 메쉬를 두께 1 m, 한 셀짜리 3D(`mesh3d.msh.gz`)로 바꿔 풉니다. 힘은 2D와 같은 단위 폭 기준입니다. 베이스 케이스는 `*_3d.cas.h5`로 따로 만듭니다.
+- `[solver] gpu_mode`: `3ddp`(배정밀도, 기본) 또는 `3d`(단정밀도, 메모리를 덜 씀).
+- 케이스를 하나씩 GPU에 올립니다. 여러 형상을 한 번에 묶어 풀지는 않습니다. 묶었을 때의 속도는 `tools/gpu_pilot.py`로 잽니다.
+- 결과를 합치려면 각 PC의 `runs/` 안 그룹 폴더를 한 PC로 모은 뒤 `collect`를 실행합니다. `narrow-aoa`나 `refine-gap`을 실행했으면 `runs/screening/selection.json`, `runs/gap_refine.json`도 모든 PC가 같아야 합니다.
+- GPU로 푼 케이스의 `extend`, `export`는 `--device cpu`로도 됩니다. CPU로 푼 케이스를 GPU로 이어 풀 수는 없습니다.
+
 ## 예제 2: 단일 익형 데이터셋과 회귀 모델
 
 인공지능개론 텀프로젝트 기획서("CFD 없이 에어포일 양항계수를 예측하는 회귀 모델")의 데이터 생성부터 모델 평가까지를 담은 예제입니다.
@@ -680,7 +704,7 @@ aero-auto base-case
 | 섹션 | 내용 |
 |---|---|
 | `[project]` | `template`(저널), `output_dir`, `max_parallel` |
-| `[solver]` | `executable`(비우면 `AWP_ROOTxxx` 환경변수로 자동 탐색), `mode`(2ddp), `processes`, `graphics`(이미지 저장), `timeout_minutes`, `extra_args` |
+| `[solver]` | `executable`(비우면 `AWP_ROOTxxx` 환경변수로 자동 탐색), `mode`(2ddp), `device`(`cpu`/`gpu`), `gpu_mode`(`3ddp`/`3d`), `processes`, `graphics`(이미지 저장), `timeout_minutes`, `extra_args` |
 | `[constants]` | 공통 값 |
 | `[cases]` | `csv`(행 단위 케이스, 선택), `name`(케이스 폴더 이름 패턴), `group`(분류 폴더 패턴) |
 | `[cases.sweep]` | 전체 조합 변수 (세트가 있으면 모든 세트에 공통 적용) |

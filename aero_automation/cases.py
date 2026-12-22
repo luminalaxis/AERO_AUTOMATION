@@ -121,6 +121,8 @@ def build_cases(cfg: ProjectConfig) -> list[Case]:
 
         if params.get("base_case"):  # 예: "base_3el_{turbulence_model}.cas.h5" → 난류 모델마다 다른 베이스 케이스
             params["base_case"] = _format(str(params["base_case"]), params, "base_case")
+            if cfg.solver.device == "gpu":  # 3D 메쉬용 베이스 케이스는 2D용과 따로 둔다
+                params["base_case"] = params["base_case"].removesuffix(".cas.h5") + "_3d.cas.h5"
 
         name = params.pop("name", None)
         if name is None:

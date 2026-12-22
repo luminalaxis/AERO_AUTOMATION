@@ -139,7 +139,7 @@ def run_checks(cfg: ProjectConfig, cases: list[Case], parallel: int | None = Non
 
     # ---------------------------------------------------------------- Fluent 실행 파일
     if check_solver and cfg.solver.kind == "fluent":
-        from .runner import find_fluent
+        from .runner import check_device, find_fluent
 
         if cfg.solver.executable:
             exe = Path(cfg.solver.executable)
@@ -152,7 +152,16 @@ def run_checks(cfg: ProjectConfig, cases: list[Case], parallel: int | None = Non
                     "AWP_ROOTxxx 환경변수에도 PATH에도 없습니다. ANSYS가 설치된 PC에서 실행하거나 "
                     "project.toml의 [solver] executable에 fluent.exe 경로를 지정하세요.")
         cores = os.cpu_count() or 1
-        want = cfg.solver.processes * max(1, parallel or cfg.max_parallel)
+        gpu = cfg.solver.device == "gpu"
+        if gpu:
+            found = shutil.which("nvidia-smi")
+            add(OK if found else ERROR, "NVIDIA 드라이버" + ("" if found else " 없음"),
+                found or "nvidia-smi를 찾지 못했습니다. NVIDIA GPU가 있는 PC가 아니면 --device cpu 로 실행하세요.")
+            try:
+                check_device(cfg, run_cases)
+            except ConfigError as exc:
+                add(ERROR, "GPU로 풀 수 없는 케이스", str(exc))
+        want = (1 if gpu else cfg.solver.processes) * max(1, parallel or cfg.max_parallel)
         if want > cores:
             add(WARN, f"코어 부족: 동시 실행 × processes = {want} > 코어 {cores}개",
                 "케이스마다 느려지므로 -j 또는 [solver] processes 를 줄이세요.")

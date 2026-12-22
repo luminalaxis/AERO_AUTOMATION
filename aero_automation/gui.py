@@ -260,6 +260,9 @@ def main(config: str = "project.toml") -> None:
     run_row.pack(fill="x")
     cmd_var = tk.StringVar(value=COMMANDS[0])
     ttk.Combobox(run_row, textvariable=cmd_var, values=COMMANDS, width=40).pack(side="left")
+    device_var = tk.StringVar(value="cpu")
+    ttk.Label(run_row, text="  해석 장치").pack(side="left")
+    ttk.Combobox(run_row, textvariable=device_var, values=("cpu", "gpu"), width=5, state="readonly").pack(side="left")
     ttk.Button(run_row, text="실행", command=lambda: run_cmd()).pack(side="left", padx=4)
     ttk.Button(run_row, text="중지", command=lambda: stop_cmd()).pack(side="left")
     ttk.Label(run_row, text="  실행 전에 자동 저장합니다. 옵션은 직접 입력 가능 (예: run --priority -j 2)",
@@ -531,7 +534,9 @@ def main(config: str = "project.toml") -> None:
         path = Path(path_var.get()).resolve()
         cmd = [sys.executable, "-m", "aero_automation", "--no-banner", "--no-clear", "-c", str(path),
                *cmd_var.get().split()]
-        log.insert("end", f"\n$ aero-auto {cmd_var.get()}\n")
+        if "--device" not in cmd:
+            cmd += ["--device", device_var.get()]
+        log.insert("end", f"\n$ aero-auto {' '.join(cmd[7:])}\n")
         os_env = __import__("os").environ
         here = str(Path(__file__).resolve().parents[1])  # 이 GUI와 같은 코드로 CLI 실행 (설치본이 다른 폴더여도)
         env = {**os_env, "PYTHONIOENCODING": "utf-8", "NO_COLOR": "1",

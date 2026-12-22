@@ -14,6 +14,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .extrude import THICKNESS
 from .geometry import Geometry
 
 EXPORT_JOURNAL = "export.jou"
@@ -62,9 +63,10 @@ def section_lines(geom: Geometry, chord: float) -> dict[str, tuple[float, float,
     return {k: tuple(float(v) * chord for v in line) for k, line in lines.items()}
 
 
-def export_journal(geom: Geometry, chord: float) -> str:
-    """Fluent 2026 R1에서 확인한 TUI 형식. 열 순서는 Fluent가 바꾸므로 읽을 때 머리글을 쓴다."""
+def export_journal(geom: Geometry, chord: float, extruded: bool = False) -> str:
+    """extruded: 한 셀 두께 3D 메쉬 (z = 0 ~ THICKNESS). Fluent 2026 R1에서 확인한 TUI 형식. 열 순서는 Fluent가 바꾸므로 읽을 때 머리글을 쓴다."""
     names = [el.name for el in geom.elements]
+    z = f" {THICKNESS / 2:g}" if extruded else ""
     out = ["; aero-auto가 만든 분석 데이터 내보내기 (직접 고치지 마세요)"]
     for n in names:
         out.append(f'/file/export/ascii "surface_{n}.csv" "{n}" () yes '
@@ -72,9 +74,9 @@ def export_journal(geom: Geometry, chord: float) -> str:
     if geom.info.get("ground_y") is not None:
         out.append('/file/export/ascii "surface_ground.csv" "ground" () yes x-velocity () yes')
     for n, (x0, y0, x1, y1) in section_lines(geom, chord).items():
-        out.append(f'/surface/line-surface "{n}" {x0:.8g} {y0:.8g} {x1:.8g} {y1:.8g}')
+        out.append(f'/surface/line-surface "{n}" {x0:.8g} {y0:.8g}{z} {x1:.8g} {y1:.8g}{z}')
         out.append(f'/file/export/ascii "section_{n}.csv" "{n}" () yes total-pressure x-velocity y-velocity () no')
-    out.append(f'/report/forces/wall-forces no {" ".join(names)} () 1 0 yes "forces.txt"')
+    out.append(f'/report/forces/wall-forces no {" ".join(names)} () 1 0{" 0" if extruded else ""} yes "forces.txt"')
     out.append('/report/fluxes/mass-flow yes yes "mass.txt"')
     return "\n".join(out) + "\n"
 
