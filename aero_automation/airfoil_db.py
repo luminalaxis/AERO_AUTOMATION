@@ -19,13 +19,16 @@ UIUC_ZIP_URL = "https://m-selig.ae.illinois.edu/ads/archives/coord_seligFmt.zip"
 
 
 def coordinate_files(cfg: ProjectConfig, cases: list[Case]) -> dict[str, Path]:
-    """{main_airfoil 값: 좌표 파일 경로} (NACA 4자리 코드는 제외)."""
+    """{main_airfoil, flapN_airfoil 값: 좌표 파일 경로} (NACA 4자리 코드는 제외)."""
     out = {}
     for c in cases:
-        spec = str(c.params.get("main_airfoil", "")).strip()
-        code = spec.upper().removeprefix("NACA").strip()
-        if spec and not (len(code) == 4 and code.isdigit()):
-            out[spec] = (cfg.root / spec).resolve()
+        for key, value in c.params.items():
+            if not (key == "main_airfoil" or (key.startswith("flap") and key.endswith("_airfoil"))):
+                continue
+            spec = str(value).strip()
+            code = spec.upper().removeprefix("NACA").strip()
+            if spec and not (len(code) == 4 and code.isdigit()):
+                out[spec] = (cfg.root / spec).resolve()
     return out
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import itertools
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -52,9 +53,22 @@ def _sweep_rows(sweep: dict[str, list]) -> list[dict]:
     return [dict(zip(keys, combo)) for combo in itertools.product(*sweep.values())]
 
 
+FREE_STREAM = ("none", "free")  # ground_clearance 값: 지면 없음 (리어윙, 자유류)
+GAP_REFINE_FILE = "gap_refine.json"
+
+
+def _label(key: str, value):
+    """이름 패턴용 값: 좌표 파일 경로는 파일 이름만, 지면 없음은 free."""
+    if key.endswith("_airfoil") and isinstance(value, str) and ("/" in value or "\\" in value or value.endswith(".dat")):
+        return Path(value).stem
+    if key == "ground_clearance" and value in (None, ""):
+        return "free"
+    return value
+
+
 def _format(pattern: str, params: dict, what: str) -> str:
     try:
-        return pattern.format(**params)
+        return pattern.format(**{k: _label(k, v) for k, v in params.items()})
     except KeyError as exc:
         raise ConfigError(f"{what} 패턴 {pattern!r}에 없는 변수 {exc}가 쓰였습니다.") from exc
 
@@ -63,17 +77,37 @@ def _expand(cfg: ProjectConfig):
     """(params, 이름 패턴, 그룹 패턴) 생성.
 
     [[cases.set]]가 있으면 세트마다 (공통 [cases.sweep] × 세트 sweep)을 펼쳐 합친다.
-    값 우선순위: [constants] < 세트 constants < CSV 행 < 공통 sweep < 세트 sweep.
+    값 우선순위: [constants] < CSV 행 < 공통 sweep < 세트 constants < 세트 sweep.
+    세트가 constants나 sweep으로 정한 변수는 공통 sweep에서 빼고 펼친다: 세트에 에어포일·지상고 목록을 주면
+    그 세트는 그 값만 쓴다 (공통 값과 곱해지지 않음).
     세트 label은 케이스 변수 case_set 으로 쓸 수 있다.
     """
     base_rows = _read_csv(cfg.cases_csv) if cfg.cases_csv else [{}]
     sets = cfg.case_sets or [{}]
     for s in sets:
         extra = {"case_set": s["label"]} if "label" in s else {}
-        for row, common, own in itertools.product(base_rows, _sweep_rows(cfg.sweep),
+        own_keys = set(s.get("constants", {})) | set(s.get("sweep", {}))
+        common_sweep = {k: v for k, v in cfg.sweep.items() if k not in own_keys}
+        for row, common, own in itertools.product(base_rows, _sweep_rows(common_sweep),
                                                   _sweep_rows(s.get("sweep", {}))):
-            params = {**cfg.constants, **s.get("constants", {}), **extra, **row, **common, **own}
-            yield params, s.get("name", cfg.case_name), s.get("group", cfg.group)
+            params = {**cfg.constants, **row, **common, **s.get("constants", {}), **extra, **own}
+            yield _free_stream(params), s.get("name", cfg.case_name), s.get("group", cfg.group)
+    # refine-gap 이 추가한 케이스 (갭만 촘촘하게 바꾼 것)
+    path = cfg.output_dir / GAP_REFINE_FILE
+    if path.is_file():
+        by_label = {s.get("label"): s for s in sets}
+        for params in json.loads(path.read_text(encoding="utf-8"))["cases"]:
+            s = by_label.get(params.get("case_set"), sets[0])
+            yield dict(params), s.get("name", cfg.case_name), s.get("group", cfg.group)
+
+
+def _free_stream(params: dict) -> dict:
+    """ground_clearance = "none" (리어윙): 지면 없이 자유류로 풀고, 베이스 케이스는 base_case_free 를 쓴다."""
+    if str(params.get("ground_clearance", "")).lower() in FREE_STREAM:
+        params["ground_clearance"] = ""
+        if params.get("base_case_free"):
+            params["base_case"] = params["base_case_free"]
+    return params
 
 
 def build_cases(cfg: ProjectConfig) -> list[Case]:

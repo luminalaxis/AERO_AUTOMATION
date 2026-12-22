@@ -107,6 +107,6 @@ def test_window_moves_inside_at_range_edge(tmp_path, capsys):
     (tmp_path / "fake.py").write_text(fake, encoding="utf-8")  # 최대가 범위 끝(16°)
     assert cli(cfg_path, "screen") == 0
     assert cli(cfg_path, "run", "--stage1") == 0
-    assert cli(cfg_path, "narrow-aoa") == 0
+    assert cli(cfg_path, "narrow-aoa", "--keep", "3") == 0
     out = capsys.readouterr().out
     assert "최대 16° (cl 1.600) → 8, 12, 16°" in out and "범위 끝인 그룹 1개" in out

@@ -274,7 +274,8 @@ aero-auto run --only "3el_4412c375_f150d25_f150d45g5_h30_v100_a4"
 - `runs\2el_4412c375_h30\2el_4412c375_f150d30g6_h30_v100_a4\transcript.txt`에 Error가 없는지.
   Windows에서 `-hidden`으로 실행하면 Fluent 출력은 `solver.log`가 아니라 이 파일에 남습니다(저널 첫 줄의 `/file/start-transcript`).
   도구도 이 파일에서 오류·발산·잔차를 읽습니다.
-- 같은 폴더에 `coef-rfile.out`, `img_*.png`, `result.cas.h5`가 생겼는지
+- 같은 폴더에 `coef-rfile.out`, `img_*.png`, `<케이스 이름>.cas.h5`·`.dat.h5`가 생겼는지
+- 리어윙(`ground_clearance = "none"`)도 풀려면 같은 방법으로 ground 대신 bottom 벽(Specified Shear 0)을 둔 `base_2el_free.cas.h5`, `base_3el_free.cas.h5`를 따로 만듭니다
 - `convergence.png`: 다운포스(`cy`)가 평평해졌는지, 잔차 기준 때문에 너무 일찍 멈추지 않았는지
 - 저널 명령이 맞지 않으면 transcript.txt의 첫 오류 줄을 보고 15번(저널 녹화)으로 해당 줄을 고칩니다.
 

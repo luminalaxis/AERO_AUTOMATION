@@ -28,7 +28,7 @@ EST_CASE_DATA_BYTES_PER_CELL = 200    # result.cas.h5 + result.dat.h5
 EST_IMAGE_BYTES = 400_000             # save-picture 한 장
 EST_MESH_DIR_BYTES = 8_000_000        # mesh.msh + 이미지 (만들어진 메쉬가 없을 때)
 WINDOWS_PATH_LIMIT = 250              # MAX_PATH(260) 여유
-CASE_OUTPUT_NAMES = ("img_slot_velocity.png", "coef-rfile.out", "convergence.png", "result.cas.h5")
+CASE_OUTPUT_NAMES = ("img_slot_velocity.png", "coef-rfile.out", "convergence.png", "*.cas.h5", "*.dat.h5")
 
 _READ_CASE = re.compile(r'^\s*/?file/read-case(?:-data)?\s+"([^"]+)"', re.IGNORECASE | re.MULTILINE)
 _REPORT_FILE = re.compile(r'report-files/edit\s+"[^"]+"\s+file-name\s+"([^"]+)"', re.IGNORECASE)
@@ -302,7 +302,7 @@ def _path_checks(cfg: ProjectConfig, run_cases: list[Case], add) -> None:
     longest = ""
     for c in run_cases:
         for name in CASE_OUTPUT_NAMES:
-            p = str(c.dir / name)
+            p = str(c.dir / name.replace("*", c.name))  # 결과 파일 이름 = 케이스 이름.cas.h5
             if len(p) > len(longest):
                 longest = p
         if c.mesh is not None:

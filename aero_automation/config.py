@@ -26,6 +26,20 @@ def safe_name(text: str) -> str:
     return _UNSAFE_CHARS.sub("_", text).strip("._") or "case"
 
 
+def sweep_range(spec: dict, what: str) -> list:
+    """범위 표기 {start, stop, step}을 값 목록으로 (stop 포함). 예: aoa = {start = 0, stop = 20, step = 1}"""
+    try:
+        start, stop, step = (spec[k] for k in ("start", "stop", "step"))
+    except KeyError as exc:
+        raise ConfigError(f"{what}: 범위 표기에는 start, stop, step이 모두 필요합니다.") from exc
+    if not step > 0 or stop < start or set(spec) - {"start", "stop", "step"}:
+        raise ConfigError(f"{what}: 범위 표기가 잘못됐습니다 ({spec}). step > 0, stop >= start.")
+    n = int(round((stop - start) / step + 1e-9)) + 1
+    values = [round(start + i * step, 9) for i in range(n)]
+    return [int(v) if float(v).is_integer() and all(isinstance(x, int) for x in (start, step)) else v
+            for v in values]
+
+
 @dataclass
 class SolverConfig:
     kind: str = "fluent"  # "fluent" 또는 "custom"
@@ -109,6 +123,8 @@ def load_config(path: str | Path) -> ProjectConfig:
         (f"[[cases.set]] {s.get('label', i + 1)}", s.get("sweep", {})) for i, s in enumerate(case_sets)
     ]:
         for key, values in sw.items():
+            if isinstance(values, dict):
+                values = sw[key] = sweep_range(values, f"{where} sweep의 {key}")
             if not isinstance(values, list) or not values:
                 raise ConfigError(f"{where} sweep의 {key}는 값 목록이어야 합니다.")
     for i, s in enumerate(case_sets):

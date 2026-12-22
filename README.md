@@ -57,11 +57,11 @@ cd examples/flap_optimization
 ```
 
 ```bash
-aero-auto plan --dry-run   # 케이스 목록 확인 (25344개 = 형상 264개 × 지상고 4 × 받음각 6 × 속도 4)
+aero-auto plan --dry-run   # 케이스 목록 + 해석 전 제외 요약 (84672개 = 받음각 0~20° 1° 간격 21개 × 지상고 4 × 속도 4 × 형상)
 ```
 
 ```bash
-aero-auto screen           # 세트·속도별 저충실도 선별 (예제: 25344개 → 3484개, 4코어 5~10분)
+aero-auto screen           # 해석 전 제외 + 세트·속도별 저충실도 선별 (아래 시간·개수는 받음각 6개였던 이전 예제 기준, 지금은 약 3.3배)
 ```
 
 ```bash
@@ -93,9 +93,42 @@ aero-auto collect          # 결과 다시 정리 (summary, ranking, 그래프)
 - 실패 판정: 종료 코드, 로그의 `Error:` / `Divergence detected`, 시간 초과(`timeout_minutes`), 메쉬 생성 실패.
   로그는 `solver.log`(표준 출력)와 `transcript.txt`(저널의 `/file/start-transcript`)를 함께 봅니다. Windows에서 `-hidden`으로 실행하면
   Fluent 출력이 표준 출력으로 나오지 않아서 transcript가 필요합니다. transcript에 다시 찍힌 저널 주석 줄은 검사에서 뺍니다.
-- 다시 실행할 때는 그 케이스 폴더의 이전 결과(리포트, 이미지, transcript, `result.cas.h5`/`.dat.h5`)를 먼저 지웁니다.
+- 다시 실행할 때는 그 케이스 폴더의 이전 결과(리포트, 이미지, transcript, `<케이스 이름>.cas.h5`/`.dat.h5`)를 먼저 지웁니다.
   Fluent가 덮어쓰기 확인을 물으면 그다음 저널 줄이 답으로 읽혀 배치가 꼬이기 때문입니다.
 - `status`는 끝난 케이스의 실행 시간(중앙값)으로 남은 시간을 추정합니다 (`-j`로 동시 실행 수 지정).
+
+## 조합별 에어포일, 리어윙, 해석 전 제외, 갭 세분화, GUI
+
+**GUI:** `aero-auto gui` 를 실행하면 project.toml을 편집하고 명령을 실행하는 창이 뜹니다.
+- 조합 탭: 2엘리먼트/3엘리먼트 세트 추가·삭제, 요소별 에어포일(NACA 4자리 또는 `.dat` 파일 목록에서 여러 개), 코드·각도·갭·오버랩, 세트별 지상고, 형상 미리보기
+- 조건 탭: 지상고 목록 + 리어윙(지면 없음) 체크, 받음각 시작/끝/간격(기본 1°), 속도, 다운포스, 순위 기준
+- 해석 전 제외 탭: 규칙, 최소 간격, 미리보기(저장 없이 제외 개수·이유)
+- 실행 탭: plan / screen / mesh / check / run / narrow-aoa / refine-gap / collect. 실행 전에 저장합니다.
+- 저장하면 project.toml의 **주석이 사라집니다**. 직전 파일은 `project.toml.bak`으로 남습니다. 세트의 기존 이름 패턴은 값이 여러 개인 변수가 모두 들어 있으면 그대로 두고, 빠진 변수가 있을 때만 새로 만듭니다.
+
+**조합(세트)별 에어포일:** 세트의 `constants`/`sweep`에 `main_airfoil`, `flap1_airfoil`, `flap2_airfoil`을 넣으면 그 세트는 그 에어포일만 씁니다. 세트가 정한 변수는 공통 `[cases.sweep]`에서 빠지므로 공통 값과 곱해지지 않습니다(값 우선순위: `[constants]` < CSV < 공통 sweep < 세트 constants < 세트 sweep). 좌표 파일은 이름에 파일 이름만 들어가고(`airfoils/s1223.dat` → `s1223`), 없으면 `plan`/`screen`이 바로 알려줍니다(`fetch-airfoils`가 플랩 에어포일도 받음).
+
+**받음각 범위:** 모든 sweep 값에 `{ start = 0, stop = 20, step = 1 }` 표기를 쓸 수 있습니다(stop 포함). 1° 간격이면 `narrow-aoa`의 기본 `--keep 5`가 최대 각도 ±2°를 남깁니다.
+
+**리어윙(지면 없음):** `ground_clearance` 목록에 `"none"`을 넣으면(예: `[30, 40, "none"]`) 그 케이스는 지면 없이 자유류로 풉니다. 메쉬는 `[mesh] farfield_shape = "box"`(inlet / outlet / top·bottom 벽)이고 날개를 받음각만큼 회전합니다. 베이스 케이스는 세트의 `base_case_free`(ground 대신 bottom 벽으로 만든 케이스)를 씁니다. 이름에는 `hfree`가 붙습니다. screen은 같은 세트 안에서도 지면 케이스와 리어윙 케이스를 따로 선별합니다.
+
+**해석 전 제외 (`screen` 첫 단계, `plan`에서 개수 확인):** 패널 해석 전에 형상만 만들어 보고 다음을 뺍니다. 이유는 `runs/screening/cases.csv`의 reason 열에 남습니다.
+- 갭/오버랩으로 플랩 위치를 못 잡는 조합, 요소끼리 겹치는 조합, 그 받음각에서 지면과 겹치는 조합
+- `[screening] min_clearance` [mm]보다 요소 간 최소 간격이 좁은 조합
+- `[screening] exclude` 규칙이 참인 조합. 예: `exclude = ["flap2_deflection <= flap1_deflection"]`. 비교와 `and`/`or`를 쓸 수 있고, 그 변수가 없는 세트(예: 2el의 flap2)에는 적용되지 않습니다.
+
+**갭 세분화 (`refine-gap`):** 갭은 넓은 간격(예: `flap1_gap = [4, 8, 12]`)으로 먼저 CFD를 돌립니다. 그다음 갭만 다른 형상끼리 objective를 비교해, 1위 갭과 양옆 갭 사이를 `--step`(기본 1 mm) 간격으로 채운 케이스를 추가합니다. 새 케이스는 1위 갭 케이스에서 끝난 받음각만 복제하고, `runs/gap_refine.json`에 쌓여 이후 `mesh`/`run`/`collect`에 자동으로 들어갑니다.
+
+```bash
+aero-auto refine-gap --dry-run
+```
+
+```bash
+aero-auto refine-gap && aero-auto run --priority
+```
+
+- 1위가 갭 범위 끝이면 경고합니다(범위를 넓히세요). 값이 하나뿐인 갭(예제 3el의 `flap1_gap = 6`)은 세분화하지 않습니다.
+- 결과 파일: 저널이 `${case_name}.cas.h5`로 저장해 케이스마다 `<케이스 이름>.cas.h5` + `.dat.h5`가 남습니다. `collect`는 끝난 케이스에 둘 중 하나라도 없으면 경고합니다.
 
 ## Fluent 실행 순서 (예제)
 
@@ -126,7 +159,7 @@ aero-auto narrow-aoa --dry-run
 ```
 
 ```bash
-aero-auto narrow-aoa --keep 3
+aero-auto narrow-aoa --keep 5
 ```
 
 ```bash
@@ -134,13 +167,13 @@ aero-auto run --priority
 ```
 
 - **1단계 (`run --stage1`):** 스팟 체크 + 그룹(남은 계열 × 조건(세트·속도))마다 스크리닝 점수 1위 형상(대표 형상)의 모든 받음각. `--per ground_clearance`를 주면 지상고 값마다 대표 형상을 따로 뽑습니다(지상고에 따라 최대 각도가 다를 때 더 안전).
-- **2단계 (`narrow-aoa`):** 그룹마다 대표 형상의 CFD 결과에서 `[results] objective`(예제: 최대 Cl = 최대 다운포스)가 최대인 받음각을 찾고, 같은 그룹의 나머지 형상은 그 받음각을 가운데로 한 `--keep`개(기본 3: 앞뒤 한 칸)만 남깁니다. 범위 끝이면 안쪽으로 밀어서 3개를 채우고, 실제 최대가 범위 밖일 수 있다고 경고합니다. 제외한 케이스는 `selection.json`의 제외 목록에 이유와 함께 들어가 이후 `run`이 건너뜁니다. 이미 끝난 케이스와 스팟 체크는 그대로 두고, 발산한 대표 케이스는 쓰지 않습니다. 대표 형상 결과가 3개 미만인 그룹은 줄이지 않습니다. `--dry-run`은 바꾸지 않고 결과만 보여줍니다. 그룹 변수는 기본으로 `run --stage1`에서 쓴 `--per`를 따릅니다.
+- **2단계 (`narrow-aoa`):** 그룹마다 대표 형상의 CFD 결과에서 `[results] objective`(예제: 최대 Cl = 최대 다운포스)가 최대인 받음각을 찾고, 같은 그룹의 나머지 형상은 그 받음각을 가운데로 한 `--keep`개(기본 5: 1° 간격이면 앞뒤 두 칸)만 남깁니다. 범위 끝이면 안쪽으로 밀어서 개수를 채우고, 실제 최대가 범위 밖일 수 있다고 경고합니다. 제외한 케이스는 `selection.json`의 제외 목록에 이유와 함께 들어가 이후 `run`이 건너뜁니다. 이미 끝난 케이스와 스팟 체크는 그대로 두고, 발산한 대표 케이스는 쓰지 않습니다. 대표 형상 결과가 3개 미만인 그룹은 줄이지 않습니다. `--dry-run`은 바꾸지 않고 결과만 보여줍니다. 그룹 변수는 기본으로 `run --stage1`에서 쓴 `--per`를 따릅니다.
 - `screen`을 다시 하면 `selection.json`이 새로 만들어지므로 `narrow-aoa`도 다시 실행합니다(끝난 1단계 결과는 그대로 씀).
 
 | 방식 | 1단계 | 총 케이스 (예제) |
 |---|---|---|
 | 줄이지 않음 | - | 3,484 |
-| `--keep 3` (기본) | 172 | 1,828 (-48%) |
+| `--keep 3` (받음각 6개였던 이전 예제 기준) | 172 | 1,828 (-48%) |
 | `--keep 3`, `--per ground_clearance` | 604 | 2,044 (-41%) |
 | `--keep 2` | 172 | 1,276 (-63%, 최대점이 두 점 사이 어디인지 몰라 순위가 흔들릴 수 있음) |
 
@@ -594,7 +627,7 @@ aero-auto -c mesh_study.toml gci
 | `runs/ranking.csv` | 형상별 최대 Cl과 그때 받음각, 최대 L/D와 그때 받음각·Cl·Cd. `objective` 기준 정렬 (`split_by` 조건별 순위, 2단·3단 함께 비교) |
 | `runs/plots/*.png` | 형상별 Cl-α, Cd-α, L/D-α, 극곡선 (`split_by`가 있으면 조건별 폴더), `by_<조건>.png` |
 | `runs/_meshes/<형상>/` | `geometry.png`, `mesh.png`, `mesh_slot1.png`(, `mesh_slot2.png`), `mesh_le.png`, `mesh_domain.png`(전체 영역), `mesh_info.json` |
-| `runs/<그룹>/<케이스>/` | `convergence.png`(리포트 수렴 이력), `img_*.png`(Fluent 컨투어), `transcript.txt`(Fluent 출력, Windows `-hidden` 실행의 오류·잔차는 여기), `solver.log`(표준 출력), `result.cas.h5` |
+| `runs/<그룹>/<케이스>/` | `convergence.png`(리포트 수렴 이력), `img_*.png`(Fluent 컨투어), `transcript.txt`(Fluent 출력, Windows `-hidden` 실행의 오류·잔차는 여기), `solver.log`(표준 출력), `<케이스 이름>.cas.h5`·`.dat.h5` |
 | `runs_mesh/mesh_study/` | `gci.csv`, `gci_*.png` (메쉬 독립성 확인, `mesh_study.toml`) |
 
 결과값은 마지막 `average_last`개 iteration의 평균입니다(`average_last_oscillating`을 주면 진동 판정 케이스만 그 개수로 평균, 실제 개수는 `avg_iters`). 진동하며 수렴하는 경우를 대비한 것으로, `summary.csv`의 `conv_state`와 `convergence.png`로 수렴 여부를 함께 확인하세요.

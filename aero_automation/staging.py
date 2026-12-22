@@ -87,7 +87,7 @@ def _metric(cfg: ProjectConfig) -> str:
     return "l/d" if cfg.results.objective == "max_ld" else "cl"
 
 
-def narrow_aoa(cfg: ProjectConfig, cases: list[Case], keep: int = 3, per: list[str] | None = None,
+def narrow_aoa(cfg: ProjectConfig, cases: list[Case], keep: int = 5, per: list[str] | None = None,
                dry_run: bool = False) -> dict:
     """1단계 결과로 나머지 형상의 받음각을 대표 형상 최대 각도 주변 keep개로 줄인다 (selection.json 갱신)."""
     from .results import summarize_case
@@ -161,5 +161,89 @@ def remember_per(cfg: ProjectConfig, per: list[str]) -> None:
     if selection is None:
         return
     selection["stage1_per"] = list(per)
+    path = cfg.output_dir / SCREEN_DIR / SELECTION_FILE
+    path.write_text(json.dumps(selection, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def refine_gap(cfg: ProjectConfig, cases: list[Case], step: float = 1.0, dry_run: bool = False) -> dict:
+    """갭 세분화: 넓은 간격 갭 스윕의 CFD 결과에서 형상·조건별 1위 갭을 찾고, 그 이웃 갭 사이를 step 간격으로 채운다.
+
+    갭 변수(flapN_gap)마다 "그 갭만 다른 형상"끼리 묶는다. 각 갭 값의 점수 = 끝난 받음각 중 최대 objective.
+    새 케이스는 1위 갭 케이스의 끝난 받음각만 복제한다 (narrow-aoa 로 줄인 받음각 범위 유지).
+    결과는 runs/gap_refine.json 에 쌓이고 build_cases 가 읽어 케이스 목록에 넣는다 (selection.json 에도 추가).
+    """
+    from .cases import GAP_REFINE_FILE
+    from .results import summarize_case
+
+    if step <= 0:
+        raise ConfigError("--step 은 0보다 커야 합니다.")
+    x = cfg.results.x_param
+    metric = _metric(cfg)
+    gap_keys = sorted({k for c in cases for k in c.params if k.startswith("flap") and k.endswith("_gap")})
+    rows = {c.name: summarize_case(cfg, c) for c in cases}
+    done = {n for n, r in rows.items() if r.get("state") == "done" and r.get("conv_state") != DIVERGED
+            and isinstance(r.get(metric), float)}
+    path = cfg.output_dir / GAP_REFINE_FILE
+    saved = json.loads(path.read_text(encoding="utf-8"))["cases"] if path.is_file() else []
+    skip = set(cfg.derived) | {"flow_angle", "rotate_aoa"}
+    existing = {repr(sorted((k, v) for k, v in c.params.items() if k not in skip)) for c in cases}
+    existing |= {repr(sorted(p.items())) for p in saved}
+    report, new = [], []
+    for gk in gap_keys:
+        groups: dict[str, dict[float, list[Case]]] = {}
+        for c in cases:
+            if gk not in c.params:
+                continue
+            key = repr(sorted((k, v) for k, v in c.params.items() if k not in skip | {gk, x}))
+            groups.setdefault(key, {}).setdefault(float(c.params[gk]), []).append(c)
+        for gmap in groups.values():
+            gaps = sorted(gmap)
+            scores = {g: max((rows[c.name][metric] for c in cs if c.name in done), default=None)
+                      for g, cs in gmap.items()}
+            scored = [g for g in gaps if scores[g] is not None]
+            if len(scored) < 2:
+                continue
+            best = max(scored, key=lambda g: scores[g])
+            i = gaps.index(best)
+            lo = gaps[i - 1] if i > 0 else best
+            hi = gaps[i + 1] if i + 1 < len(gaps) else best
+            n_lo, n_hi = int(round((best - lo) / step)), int(round((hi - best) / step))
+            values = [round(best + k * step, 6) for k in range(-n_lo + 1, n_hi)]
+            values = [v for v in values if v > 0 and v not in gaps]
+            sample = gmap[best][0]
+            entry = {"gap": gk, "geometry": rows[sample.name].get("geometry", sample.name), "best": best,
+                     "score": scores[best], "edge": best in (gaps[0], gaps[-1]), "new_gaps": values, "added": 0}
+            for v in values:
+                for c in gmap[best]:
+                    if c.name not in done:
+                        continue
+                    params = {k: val for k, val in c.params.items() if k not in skip}
+                    params[gk] = int(v) if float(v).is_integer() else v
+                    sig = repr(sorted(params.items()))
+                    if sig in existing:
+                        continue
+                    existing.add(sig)
+                    new.append(params)
+                    entry["added"] += 1
+            report.append(entry)
+    if not dry_run and new:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"cases": saved + new}, ensure_ascii=False, indent=1), encoding="utf-8")
+        _add_to_selection(cfg, new)
+    return {"groups": report, "added": len(new), "metric": metric, "dry_run": dry_run, "file": path}
+
+
+def _add_to_selection(cfg: ProjectConfig, new_params: list[dict]) -> None:
+    """새로 만든 갭 케이스를 selection.json 에 '해석 대상'으로 넣는다 (screen 을 다시 하지 않아도 run 이 실행)."""
+    from .cases import build_cases
+
+    selection = load_selection(cfg)
+    if selection is None:
+        return
+    known = set(selection["all_cases"])
+    names = [c.name for c in build_cases(cfg) if c.name not in known]
+    selection["all_cases"] += names
+    selection["kept"] += names
+    selection.setdefault("priority", []).extend(names)
     path = cfg.output_dir / SCREEN_DIR / SELECTION_FILE
     path.write_text(json.dumps(selection, ensure_ascii=False, indent=1), encoding="utf-8")

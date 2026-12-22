@@ -1,0 +1,61 @@
+; ============================================================
+; AERO_AUTOMATION 저널 템플릿 (2D 다요소 다운포스 날개 + 지면 효과)
+;  - 달러+중괄호 표기는 케이스마다 자동 치환됩니다 (예: 속도 velocity, 메쉬 경로 mesh_file)
+;  - 기본 제공 변수: case_name, group, case_dir, project_dir, nprocs, mesh_file, mesh_name
+;  - 받음각은 메쉬(형상 회전)에 이미 들어 있으므로 유동은 항상 수평(+x)입니다.
+;
+;  준비물: base_2el.cas.h5, base_3el.cas.h5 (README의 "베이스 케이스 만들기" 참고)
+;  TUI 프롬프트는 Fluent 버전마다 다를 수 있으니, 처음 한 번은
+;  GUI에서 File > Write > Start Journal 로 녹화해 비교해 보세요.
+; ============================================================
+
+; Fluent 콘솔 출력을 케이스 폴더의 transcript.txt 에 남깁니다 (맨 앞에 두세요).
+; Windows에서 -hidden 으로 실행하면 콘솔 출력이 도구로 전달되지 않아서, 도구가 이 파일에서
+; 오류·발산 메시지, 마지막 잔차, 수렴 메시지를 읽습니다. (주석에 오류 검사 문구를 쓰면 transcript에
+;  주석이 찍힐 때 오류로 잡히므로, 저널 주석에는 그 영어 문구를 쓰지 마세요)
+/file/start-transcript "transcript.txt"
+
+; 2단/3단은 경계 구성이 달라 베이스 케이스를 따로 둔다 (project.toml 세트별 base_case)
+/file/read-case "${project_dir}/${base_case}"
+
+; 형상별 메쉬로 교체 (경계 이름 main / flap1 / flap2 / ground / inlet / outlet / top 이 같아서 설정이 유지됨)
+/file/replace-mesh "${mesh_file}"
+/mesh/check
+
+; 속도: inlet 유입 속도와 moving ground 속도가 모두 Named Expression "speed"를 참조
+/define/named-expressions/edit "speed" definition "${velocity:.6f} [m/s]" q
+
+; 기준값: 속도마다 바뀌므로 매 케이스 갱신 (안 하면 cx, cy가 베이스 케이스 속도로 무차원화됨)
+/report/reference-values/velocity ${velocity:.6f}
+/report/reference-values/density 1.225
+/report/reference-values/length ${chord}
+/report/reference-values/area ${chord}
+
+; 리포트 파일을 케이스 폴더에 저장 (cx, cy, 요소별 cx-main, cy-main, cx-flap1, cy-flap1, ...)
+/solve/report-files/edit "coef-rfile" file-name "coef-rfile.out" q
+
+/solve/initialize/hyb-initialization
+/solve/iterate ${iterations}
+
+; 결과 파일: <케이스 이름>.cas.h5 + <케이스 이름>.dat.h5 (케이스 폴더 밖으로 복사해도 구분됨)
+/file/write-case-data "${case_name}.cas.h5"
+
+; ---------------- 이미지 저장 (project.toml [solver] graphics = true 필요)
+; 베이스 케이스에 그래픽 객체(contour-pressure, contour-velocity)와
+; 뷰(near, slot)를 저장해 두면 아래 명령으로 자동 저장됩니다.
+/display/set/picture/driver png
+/display/set/picture/x-resolution 1600
+/display/set/picture/y-resolution 1000
+
+/views/restore-view "near"
+/display/objects/display "contour-pressure"
+/display/save-picture "img_pressure.png"
+/display/objects/display "contour-velocity"
+/display/save-picture "img_velocity.png"
+
+/views/restore-view "slot"
+/display/objects/display "contour-velocity"
+/display/save-picture "img_slot_velocity.png"
+
+/file/stop-transcript
+/exit yes

@@ -28,11 +28,10 @@ iterations = 2000
 [cases]
 group = "{case_set}_{main_airfoil}c{main_chord}_h{ground_clearance}"   # 분류 폴더: 세트 × 메인 형상 × 지상고
 
-[cases.sweep]                # 공통 스윕: 2단·3단 모두에 적용
-main_airfoil = ["2412", "4412"]  # NACA 4자리 또는 좌표 파일 (예: "airfoils/main.dat")
+[cases.sweep]                # 공통 스윕: 2단·3단 모두에 적용 (세트가 같은 변수를 정하면 그 세트는 세트 값만 씀)
 main_chord = [300, 375, 450]     # 메인 코드 [mm]
-ground_clearance = [30, 40, 50, 60]  # 지상고 [mm]
-aoa = [0, 4, 8, 12, 16, 20]      # [deg] 다운포스가 커지는 방향 +. 메인 앞전을 중심으로 날개를 회전 (받음각별 메쉬)
+ground_clearance = [30, 40, 50, 60]  # 지상고 [mm]. "none" = 지면 없음(리어윙, 자유류): 예) [30, 40, "none"]
+aoa = { start = 0, stop = 20, step = 1 }  # [deg] 1° 간격. 다운포스가 커지는 방향 +. 메인 앞전 기준 회전 (받음각별 메쉬)
 speed_kmh = [40, 60, 80, 100]    # 주행 속도 [km/h]
 
 # ---------------------------------------------------------------- 2단: 메인 + 플랩 1개
@@ -42,13 +41,15 @@ name = "2el_{main_airfoil}c{main_chord}_f{flap1_chord}d{flap1_deflection}g{flap1
 
 [cases.set.constants]
 base_case = "base_2el.cas.h5"    # 경계 main, flap1, ground, inlet, outlet, top 으로 만든 베이스 케이스
+base_case_free = "base_2el_free.cas.h5"  # 리어윙(ground_clearance = "none")용: ground 대신 bottom 벽
 flap1_airfoil = "4412"
 flap1_overlap = 5                # [mm] 메인 뒷전 x - 플랩 앞쪽 끝 x
 
 [cases.set.sweep]
+main_airfoil = ["2412", "4412"]  # 이 조합에 쓸 메인 에어포일: NACA 4자리 또는 좌표 파일 (예: "airfoils/s1223.dat")
 flap1_chord = [80, 115, 150]     # [mm]
 flap1_deflection = [20, 30]      # [deg] 메인 코드선 기준, 뒷전 아래 방향 +
-flap1_gap = [6, 10]              # [mm] 메인 뒷전 ~ 플랩 표면 최소 거리
+flap1_gap = [4, 8, 12]           # [mm] 메인 뒷전 ~ 플랩 표면 최소 거리. CFD 후 refine-gap 으로 1위 주변을 1 mm 간격으로
 
 # ---------------------------------------------------------------- 3단: 메인 + 플랩 2개
 [[cases.set]]
@@ -57,6 +58,7 @@ name = "3el_{main_airfoil}c{main_chord}_f{flap1_chord}d{flap1_deflection}_f{flap
 
 [cases.set.constants]
 base_case = "base_3el.cas.h5"    # 경계 main, flap1, flap2, ground, inlet, outlet, top 으로 만든 베이스 케이스
+base_case_free = "base_3el_free.cas.h5"
 flap1_airfoil = "4412"
 flap1_gap = 6                    # [mm]
 flap1_overlap = 5                # [mm]
@@ -64,11 +66,12 @@ flap2_airfoil = "4412"
 flap2_overlap = 3                # [mm] 플랩1 뒷전 x - 플랩2 앞쪽 끝 x
 
 [cases.set.sweep]
+main_airfoil = ["4412"]          # 3단 조합은 4412 메인만
 flap1_chord = [80, 150]          # [mm]
 flap1_deflection = [15, 25]      # [deg] 메인 코드선 기준 절대각
 flap2_chord = [80, 150]          # [mm]
 flap2_deflection = [35, 45]      # [deg] 메인 코드선 기준 절대각
-flap2_gap = [5, 8]               # [mm] 플랩1 뒷전 ~ 플랩2 표면 최소 거리
+flap2_gap = [4, 8, 12]           # [mm] 플랩1 뒷전 ~ 플랩2 표면 최소 거리 (refine-gap 대상)
 
 # ---------------------------------------------------------------- 유동 조건
 [derived]                    # Fluent 기본 공기 물성 (15°C, 1 atm): ρ=1.225, μ=1.7894e-5, 음속 340.29 m/s
@@ -87,6 +90,7 @@ flap_surface_cells = 150     # 플랩마다 윗면/아랫면 각각
 ground_upstream = 5          # 메인 앞전 ~ inlet [메인 코드]
 ground_downstream = 12       # 메인 앞전 ~ outlet [메인 코드]
 ground_height = 6            # 지면 ~ 위쪽 경계 [메인 코드]
+farfield_shape = "box"       # 리어윙(지면 없음) 케이스 영역: inlet / outlet / top·bottom 벽
 # refine = 1.0               # 메쉬 전체 세분화 비율. mesh_study.toml(메쉬 독립성 확인)에서 GCI가 크면 1.3 등으로
 
 [screening]                  # CFD 전 저충실도 선별 (aero-auto screen), 속도별로 따로 선별
@@ -96,7 +100,9 @@ protect = ["*gap", "*overlap", "main_chord", "chord", "ground_clearance"]
                              #  gap/overlap: 슬롯 유동은 저충실도 예측이 부정확
                              #  main_chord: 길수록 Re가 커져 L/D가 항상 유리 → 크기 득실은 사람이 판단
                              #  ground_clearance: 낮을수록 비점성 해석이 다운포스를 과대평가 → CFD로 확인
-aoa_step = 2.0               # 실속각 탐색 간격 [deg] (지면 모드는 받음각마다 형상을 다시 풀어서 간격을 넓힘)
+aoa_step = 1.0               # 실속각 탐색 간격 [deg]
+exclude = ["flap2_deflection <= flap1_deflection"]  # 해석 전 제외 규칙 (참이면 제외). 형상 불가·지면 겹침은 자동 제외
+min_clearance = 2.0          # [mm] 요소 간 최소 간격이 이보다 좁으면 해석 전 제외 (슬롯 메쉬가 깨지는 조합)
 keep_top = 3                 # 점수 상위 3개 계열은 항상 유지
 keep_within = 0.05           # 최고 계열 대비 5% 이내면 유지
 spot_check = 1               # 제외된 계열 중 최상위 1개는 대표 케이스만 CFD로 검증

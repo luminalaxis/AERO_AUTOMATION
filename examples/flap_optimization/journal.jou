@@ -37,7 +37,8 @@
 /solve/initialize/hyb-initialization
 /solve/iterate ${iterations}
 
-/file/write-case-data "result.cas.h5"
+; 결과 파일: <케이스 이름>.cas.h5 + <케이스 이름>.dat.h5 (케이스 폴더 밖으로 복사해도 구분됨)
+/file/write-case-data "${case_name}.cas.h5"
 
 ; ---------------- 이미지 저장 (project.toml [solver] graphics = true 필요)
 ; 베이스 케이스에 그래픽 객체(contour-pressure, contour-velocity)와

@@ -17,6 +17,7 @@ import csv
 import json
 import math
 import shutil
+import ast
 from fnmatch import fnmatch
 import multiprocessing as mp
 import os
@@ -55,6 +56,8 @@ class ScreeningConfig:
     aoa_step: float = 1.0           # 실속각 탐색 간격 [deg] (사이 값은 보간)
     n_side: int = 80                # 물체당 윗면/아랫면 패널 수
     workers: int = 0                # 병렬 프로세스 수 (0 = CPU 코어 수)
+    exclude: list = field(default_factory=list)  # 해석 전 제외 규칙 (케이스 변수 식, 참이면 제외)
+    min_clearance: float = 0.0      # 요소 간 최소 간격 [입력 길이 단위]. 이보다 좁으면 해석 전 제외
 
     @classmethod
     def from_dict(cls, data: dict | None) -> "ScreeningConfig":
@@ -63,6 +66,61 @@ class ScreeningConfig:
         if unknown:
             raise ConfigError(f"[screening]에 알 수 없는 항목: {', '.join(sorted(unknown))}")
         return cls(**data)
+
+
+def prefilter(cfg: ProjectConfig, cases: list[Case]) -> tuple[list[Case], dict[str, str]]:
+    """해석 전에 처음부터 안 되는 조합을 뺀다. (남은 케이스, {제외 케이스: 이유}).
+
+    1) [screening] exclude 규칙 (예: "flap2_deflection <= flap1_deflection")
+    2) 형상을 실제로 만들어 봄 (패널 해석 없음): 갭/오버랩으로 플랩 위치 불가, 요소 겹침, 그 받음각에서 지면과 겹침
+    3) 요소 간 최소 간격 < [screening] min_clearance
+    """
+    from .airfoil_db import coordinate_files
+    from .expr import ExpressionError, evaluate
+
+    missing = sorted(spec for spec, path in coordinate_files(cfg, cases).items() if not path.is_file())
+    if missing:
+        raise ConfigError(f"좌표 파일이 없습니다: {', '.join(missing)}. aero-auto fetch-airfoils 로 받으세요.")
+    sc = ScreeningConfig.from_dict(cfg.screening)
+    kept, pruned, built, used = [], {}, {}, set()
+    for c in cases:
+        reason = ""
+        for rule in sc.exclude:
+            try:
+                hit = evaluate(rule, c.params)
+            except ExpressionError as exc:
+                if "정의되지 않은 변수" in str(exc):
+                    continue  # 이 케이스에는 없는 변수 (예: 2el 케이스에 flap2 규칙) → 해당 없음
+                raise ConfigError(f"[screening] exclude 규칙 오류: {exc}") from exc
+            used.add(rule)
+            if hit:
+                reason = f"규칙: {rule}"
+                break
+        if not reason and "main_airfoil" in c.params:
+            gp = geometry_params(c.params)
+            key = repr(sorted(gp.items()))
+            if key not in built:
+                try:
+                    geom = build_geometry(gp, cfg.root)
+                    gap = min((f["clearance"] for f in geom.info["flaps"]), default=None)
+                    built[key] = (f"최소 간격 {gap:.3g} < {sc.min_clearance:g}"
+                                  if gap is not None and gap < sc.min_clearance else "")
+                except ConfigError as exc:
+                    built[key] = f"형상 불가: {exc}"
+            reason = built[key]
+        if reason:
+            pruned[c.name] = reason
+        else:
+            kept.append(c)
+    # --only 등으로 일부 세트만 고르면 그 세트에 없는 변수 규칙은 적용되지 않는 게 정상 → 설정 어디에도 없는 변수만 오류
+    known = set(cfg.constants) | set(cfg.sweep) | set(cfg.derived) | {k for c in cases for k in c.params}
+    for s in cfg.case_sets:
+        known |= set(s.get("constants", {})) | set(s.get("sweep", {}))
+    unused = [r for r in sc.exclude if r not in used
+              and {n.id for n in ast.walk(ast.parse(r, mode="eval")) if isinstance(n, ast.Name)} - known]
+    if unused:
+        raise ConfigError(f"[screening] exclude 규칙이 어떤 케이스에도 적용되지 않습니다 (변수 이름 확인): {', '.join(unused)}")
+    return kept, pruned
 
 
 def _geometry_params(case: Case) -> dict:
@@ -169,6 +227,10 @@ def condition_label(cond: tuple) -> str:
 
 def screen(cfg: ProjectConfig, cases: list[Case], log=print) -> dict:
     sc = ScreeningConfig.from_dict(cfg.screening)
+    all_cases = cases
+    cases, pre_pruned = prefilter(cfg, cases)
+    if not cases:
+        raise ConfigError("해석 전 제외 단계에서 모든 케이스가 빠졌습니다: " + next(iter(pre_pruned.values())))
     metric = sc.metric or cfg.results.objective
     score_key = "ld_max_est" if metric == "max_ld" else "cl_max_est"
     x_param = cfg.results.x_param
@@ -185,9 +247,13 @@ def screen(cfg: ProjectConfig, cases: list[Case], log=print) -> dict:
     # 케이스 세트(예: 2단/3단)도 조건처럼 따로 선별한다: 구성이 다르면 L/D만으로 비교하기 어렵고
     # (3단은 양력이 크지만 항력도 커서 L/D로는 항상 불리) 구성 간 비교는 CFD 결과로 해야 하기 때문.
     cond_keys = (["case_set"] if any("case_set" in c.params for c in cases) else []) + list(split_by)
+    # 같은 세트에 지면 케이스와 자유류(리어윙) 케이스가 섞이면 따로 선별 (지면 효과로 점수 크기가 전혀 다름)
+    free = {c.params.get("ground_clearance") in (None, "") for c in cases}
     groups: dict[tuple, list[Case]] = {}
     for c in cases:
         cond = tuple((k, c.params.get(k)) for k in cond_keys)
+        if len(free) > 1:
+            cond += (("free_stream", c.params.get("ground_clearance") in (None, "")),)
         groups.setdefault((mesh_name(_geometry_params(c)), cond, *_flow(c, cfg, sc)), []).append(c)
 
     all_keys = list(dict.fromkeys(k for c in cases for k in _geometry_params(c)))
@@ -319,6 +385,7 @@ def screen(cfg: ProjectConfig, cases: list[Case], log=print) -> dict:
             else:
                 pruned[c.name] = reason
 
+    case_rows += [{"case": n, "keep": False, "reason": r} for n, r in pre_pruned.items()]
     warnings = _flap_separation_warnings(geoms, conditions, sc)
 
     out = cfg.output_dir / SCREEN_DIR
@@ -337,7 +404,8 @@ def screen(cfg: ProjectConfig, cases: list[Case], log=print) -> dict:
             order[c.name] = (0 if c.name in spot_cases else 1, g.get("family_rank", 10**6),
                              -(g.get(score_key) or 0.0), float(c.params[x_param]))
     priority = sorted(kept, key=lambda n: order.get(n, (2,)))
-    selection = {"all_cases": [c.name for c in cases], "kept": kept, "pruned": pruned,
+    pruned.update(pre_pruned)
+    selection = {"all_cases": [c.name for c in all_cases], "prefiltered": len(pre_pruned), "kept": kept, "pruned": pruned,
                  "spot_check": spot, "priority": priority, "metric": score_key, "split_by": split_by,
                  "settings": asdict(sc)}
     (out / SELECTION_FILE).write_text(json.dumps(selection, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -349,7 +417,8 @@ def screen(cfg: ProjectConfig, cases: list[Case], log=print) -> dict:
         plots += plot_screening([g for g in geoms if g["_cond"] == cond], varying, score_key, x_param,
                                 sc.protect, sub, title=condition_label(cond) if cond else "")
     return {"dir": out, "geometries": public, "kept": kept, "pruned": pruned, "plots": plots,
-            "score_key": score_key, "conditions": summary, "spot_check": spot, "warnings": warnings}
+            "score_key": score_key, "conditions": summary, "spot_check": spot, "warnings": warnings,
+            "prefiltered": len(pre_pruned)}
 
 
 def _flap_separation_warnings(geoms: list[dict], conditions: list, sc: ScreeningConfig) -> list[str]:

@@ -236,6 +236,13 @@ def collect(cfg: ProjectConfig, cases: list[Case], plots: bool = True) -> dict:
     if n_diverged:
         result["warnings"].append(f"발산 판정(conv_state = diverged) 케이스 {n_diverged}개는 순위와 그래프에서 뺐습니다 "
                                   f"({cfg.results.summary_file}의 conv_reason 확인).")
+    template = cfg.template.read_text(encoding="utf-8") if cfg.template.is_file() else ""
+    if any("write-case-data" in ln and not ln.lstrip().startswith(";") for ln in template.splitlines()):
+        no_data = [r["case"] for r, c in zip(rows, cases) if r.get("state") == "done"
+                   and not (any(c.dir.glob("*.cas.h5")) and any(c.dir.glob("*.dat.h5")))]
+        if no_data:
+            result["warnings"].append(f"끝난 케이스 {len(no_data)}개에 .cas.h5/.dat.h5 결과 파일이 없습니다 "
+                                      f"(예: {no_data[0]}). transcript.txt에서 write-case-data 오류를 확인하세요.")
 
     if plots:
         from .plots import plot_convergence, plot_summary

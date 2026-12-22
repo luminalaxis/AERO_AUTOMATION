@@ -19,7 +19,9 @@ _BIN_OPS = {
     ast.Mod: operator.mod,
     ast.Pow: operator.pow,
 }
-_UNARY_OPS = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+_UNARY_OPS = {ast.UAdd: operator.pos, ast.USub: operator.neg, ast.Not: operator.not_}
+_CMP_OPS = {ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge,
+            ast.Eq: operator.eq, ast.NotEq: operator.ne}
 
 _FUNCS = {
     name: getattr(math, name)
@@ -59,6 +61,19 @@ def _eval(node, variables, src):
         )
     if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPS:
         return _UNARY_OPS[type(node.op)](_eval(node.operand, variables, src))
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value  # 비교용 (예: main_airfoil == "4412")
+    if isinstance(node, ast.Compare) and all(type(op) in _CMP_OPS for op in node.ops):
+        left = _eval(node.left, variables, src)
+        for op, comp in zip(node.ops, node.comparators):
+            right = _eval(comp, variables, src)
+            if not _CMP_OPS[type(op)](left, right):
+                return False
+            left = right
+        return True
+    if isinstance(node, ast.BoolOp):
+        vals = (_eval(v, variables, src) for v in node.values)
+        return all(vals) if isinstance(node.op, ast.And) else any(vals)
     if (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)

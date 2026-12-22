@@ -8,6 +8,8 @@
     python -m aero_automation narrow-aoa  # 1단계 결과로 나머지 형상의 받음각을 최대 각도 주변만 남김
     python -m aero_automation status   # 케이스별 진행 상태
     python -m aero_automation collect  # 결과 요약 CSV, 순위, 그래프 생성
+    python -m aero_automation refine-gap  # 갭 세분화: CFD 1위 갭 주변을 촘촘하게 추가
+    python -m aero_automation gui      # 설정 편집·실행 GUI
     python -m aero_automation gci      # 메쉬 독립성 확인 (mesh_level 3단계 → Richardson 외삽, GCI)
 
     python -m aero_automation fetch-airfoils  # UIUC 좌표 파일 내려받기
@@ -65,6 +67,14 @@ def cmd_plan(args) -> int:
     meshes = {c.mesh.name for c in cases if c.mesh is not None}
     if meshes:
         print(f"형상(메쉬) {len(meshes)}개 → {cfg.output_dir / '_meshes'}")
+    if cfg.mesh is not None and any("main_airfoil" in c.params for c in cases):
+        from .screening import prefilter
+
+        kept, pruned = prefilter(cfg, cases)
+        print(f"해석 전 제외: 전체 {len(cases)} → 제외 {len(pruned)} → 남음 {len(kept)}"
+              " (screen 이 이 결과를 반영합니다)")
+        for reason, n in Counter(r.split(" (")[0][:100] for r in pruned.values()).most_common(5):
+            print(f"  {n:>6}개  {reason}")
     if args.dry_run:
         return 0
     template_text = cfg.template.read_text(encoding="utf-8")
@@ -130,6 +140,8 @@ def cmd_screen(args) -> int:
             else:
                 print(f"  {g['geometry']:<45} Re {g['reynolds']:,.0f}  Cl max {g['cl_max_est']:.2f}  "
                       f"L/D max {g['ld_max_est']:.1f}{stall_txt}")
+    if r.get("prefiltered"):
+        print(f"\n해석 전 제외(형상 불가·규칙·최소 간격): {r['prefiltered']}개 (이유는 cases.csv의 reason 열)")
     print(f"\n케이스 {len(cases)}개 → {n_kept}개 해석 ({(1 - n_kept / len(cases)) * 100:.0f}% 절감)")
     if r["spot_check"]:
         n_spot = len({n for s in r["spot_check"] for n in s["cases"]})
@@ -208,6 +220,33 @@ def cmd_narrow_aoa(args) -> int:
     print(f"\n{verb} 케이스 {r['removed']}개: 남은 케이스 {r['kept_before']}개 → {r['kept_after']}개"
           + ("  (--dry-run: selection.json은 그대로)" if r["dry_run"] else
              "  (selection.json 갱신. 이어서 aero-auto run --priority)"))
+    return 0
+
+
+def cmd_refine_gap(args) -> int:
+    from .staging import refine_gap
+
+    cfg, cases = _load(args)
+    r = refine_gap(cfg, cases, step=args.step, dry_run=args.dry_run)
+    print(f"갭 세분화: 갭만 다른 형상끼리 CFD 최대 {r['metric']} 비교 → 1위 갭 주변을 {args.step:g} 간격으로\n")
+    for g in r["groups"]:
+        new = ", ".join(f"{v:g}" for v in g["new_gaps"]) or "-"
+        print(f"  {g['gap']:<11} {g['geometry'][:70]:<70} 1위 {g['best']:g} ({g['score']:.3f}) → 추가 갭 {new}"
+              f"  케이스 {g['added']}개" + ("  [범위 끝]" if g["edge"] else ""))
+    if any(g["edge"] for g in r["groups"]):
+        print("\n[주의] 1위 갭이 스윕 범위 끝인 형상이 있습니다. 실제 최적은 범위 밖일 수 있으니 갭 범위를 넓히세요.")
+    if not r["groups"]:
+        print("비교할 결과가 없습니다 (갭 값 2개 이상이 끝난 형상이 필요합니다. 먼저 run).")
+    verb = "추가할" if r["dry_run"] else "추가한"
+    print(f"\n{verb} 케이스 {r['added']}개" + ("  (--dry-run)" if r["dry_run"] else
+                                             f"  → {r['file']}. 이어서 aero-auto run --priority"))
+    return 0
+
+
+def cmd_gui(args) -> int:
+    from .gui import main as gui_main
+
+    gui_main(args.config)
     return 0
 
 
@@ -524,10 +563,15 @@ def main(argv=None) -> int:
     p = add("collect", cmd_collect, "결과 요약 CSV, 형상 순위, 그래프 생성")
     p.add_argument("--no-plots", action="store_true", help="그래프 없이 CSV만 (케이스가 수천 개일 때 빠름)")
     p = add("narrow-aoa", cmd_narrow_aoa, "1단계 결과로 나머지 형상의 받음각을 대표 형상 최대 각도 주변만 남김")
-    p.add_argument("--keep", type=int, default=3, help="남길 받음각 수 (기본 3: 최대 각도와 앞뒤 한 칸)")
+    p.add_argument("--keep", type=int, default=5, help="남길 받음각 수 (기본 5: 1° 간격이면 최대 각도 ±2°)")
     p.add_argument("--per", nargs="+", metavar="VAR",
                    help="그룹을 이 변수 값마다 따로 (기본: run --stage1 에서 쓴 값)")
     p.add_argument("--dry-run", action="store_true", help="결과만 보여주고 selection.json은 바꾸지 않음")
+    p = add("refine-gap", cmd_refine_gap, "갭 세분화: CFD 1위 갭 주변을 촘촘한 간격으로 케이스 추가")
+    p.add_argument("--step", type=float, default=1.0, help="새 갭 간격 (기본 1, 길이 단위는 project.toml과 같음)")
+    p.add_argument("--dry-run", action="store_true", help="결과만 보여주고 케이스는 추가하지 않음")
+    p = sub.add_parser("gui", help="설정 편집·실행 GUI")
+    p.set_defaults(func=cmd_gui)
     p = add("gci", cmd_gci, "메쉬 독립성 확인: mesh_level 3단계 결과로 Richardson 외삽·GCI 계산")
     p.add_argument("--quantity", nargs="+", metavar="Q", help="계산할 값 (기본: cl, cd와 요소별 cl-*, cd-*)")
     p.add_argument("--no-plots", action="store_true", help="그래프 없이 CSV만")
