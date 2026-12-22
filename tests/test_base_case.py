@@ -88,3 +88,10 @@ def test_targets_and_safe_replacement(project, monkeypatch):
         assert target.read_text(encoding="utf-8") == "old"
     assert create_base_case(project, case, target, force=True, launch=_launch())
     assert target.read_text(encoding="utf-8") == "new"
+
+
+def test_shared_base_case_needs_one_physics_setup(project):
+    cases = build_cases(project)
+    next(c for c in cases if c.params["base_case"] == "base.cas.h5").params["turbulence_model"] = "kw-sst"
+    with pytest.raises(ConfigError, match="turbulence_model"):
+        base_targets(project, cases)

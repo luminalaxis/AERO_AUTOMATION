@@ -29,7 +29,7 @@ LOG_NAME = "solver.log"
 TRANSCRIPT_NAME = "transcript.txt"
 # 다시 실행할 때 지우는 이전 결과 (Fluent가 덮어쓰기 확인을 물으면 배치 저널이 꼬이거나 멈춘다)
 STALE_OUTPUTS = ("*.png", TRANSCRIPT_NAME, "*.cas.h5", "*.dat.h5", "*.cas.gz", "*.dat.gz", *EXPORT_FILES,
-                 "mesh_info.json")
+                 "mesh_info.json", "report.html", "report.pdf")
 MESH_WORKERS_DEFAULT_MAX = 8  # mesh -j 를 주지 않았을 때 동시에 만들 메쉬 수의 상한 (메모리 고려)
 STATUS_NAME = "status.json"
 PARAMS_NAME = "case.json"
@@ -190,15 +190,13 @@ def prepare_case(cfg: ProjectConfig, case: Case, template_text: str | None = Non
                     "base_case_sha1": _base_case_hash(cfg, case)}, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
-    if EXPORT_JOURNAL in template_text and case.mesh is not None:
-        write_export_journal(cfg, case)
     return journal_path
 
 
-def write_export_journal(cfg: ProjectConfig, case: Case) -> Path:
+def write_export_journal(cfg: ProjectConfig, case: Case, folder: Path) -> Path:
     from .geometry import build_geometry
 
-    path = case.dir / EXPORT_JOURNAL
+    path = folder / EXPORT_JOURNAL
     geom = build_geometry(case.mesh.geometry_params, cfg.root)
     path.write_text(export_journal(geom, case.mesh.settings.chord), encoding="utf-8")
     return path
@@ -278,6 +276,8 @@ def _scan_errors(log_paths: list[Path], patterns: list[str]) -> str | None:
 
 def _remove_stale_outputs(cfg: ProjectConfig, case: Case) -> str | None:
     """이전 실행 결과를 지운다. 지우지 못한 파일이 있으면(다른 프로그램이 열고 있음 등) 그 메시지."""
+    for folder in case.dir.glob("_resume*/"):  # 남아 있으면 나중에 extend가 옛 결과로 되돌린다
+        shutil.rmtree(folder, ignore_errors=True)
     for pattern in [*cfg.results.report_files, *STALE_OUTPUTS]:
         for old in case.dir.glob(pattern):
             try:
@@ -325,8 +325,10 @@ def run_case(cfg: ProjectConfig, case: Case, template_text: str | None = None,
     if msg := _remove_stale_outputs(cfg, case):
         _write_status(case, state="failed", message=msg)
         return RunResult(case, "failed", msg)
-    prepare_case(cfg, case, template_text)
+    journal = prepare_case(cfg, case, template_text)
     if case.mesh is not None:
+        if EXPORT_JOURNAL in journal.read_text(encoding="utf-8"):
+            write_export_journal(cfg, case, case.dir)
         # 메쉬 폴더는 나중에 다시 만들어질 수 있으므로, 이 해석에 쓴 메쉬의 품질 기록을 케이스에 남긴다
         from .meshing import INFO_FILE
 

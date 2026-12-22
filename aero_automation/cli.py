@@ -82,9 +82,12 @@ def cmd_plan(args) -> int:
     if args.dry_run:
         return 0
     template_text = cfg.template.read_text(encoding="utf-8")
-    for case in cases:
+    # 끝난 케이스의 저널과 기록은 그 해석에 실제로 쓴 것이므로 바꾸지 않는다
+    todo = [c for c in cases if read_status(c).get("state") != "done"]
+    for case in todo:
         prepare_case(cfg, case, template_text)
-    print("케이스 폴더와 저널 파일(run.jou)을 생성했습니다.")
+    print("케이스 폴더와 저널 파일(run.jou)을 생성했습니다."
+          + (f" 끝난 케이스 {len(cases) - len(todo)}개는 그대로 뒀습니다." if len(todo) < len(cases) else ""))
     try:
         print("실행 명령 예시:", " ".join(build_command(cfg, cases[0])))
     except ConfigError as exc:
@@ -317,7 +320,7 @@ def cmd_report(args) -> int:
     for case in done:
         try:
             r = create_report(cfg, case, rules, baseline, args.pdf)
-        except ConfigError as exc:
+        except (ConfigError, OSError) as exc:  # 파일이 열려 있는 케이스 하나 때문에 나머지를 멈추지 않는다
             failed += 1
             print(f"{case.name}: 보고서 실패 - {exc}", file=sys.stderr)
             continue
@@ -345,7 +348,7 @@ def cmd_resume(args) -> int:
         print(f"[{i}/{len(done)}] {case.name} " + (f"{iterations}회 연장 중..." if iterations else "내보내는 중..."), flush=True)
         try:
             resume_case(cfg, case, iterations)
-        except ConfigError as exc:
+        except (ConfigError, OSError) as exc:
             failed += 1
             print(f"  실패: {exc}", file=sys.stderr)
     print(f"완료 {len(done) - failed}개, 실패 {failed}개")

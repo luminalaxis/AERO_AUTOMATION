@@ -181,6 +181,8 @@ def _review(path: Path) -> dict:
         path.write_text(_REVIEW_TEMPLATE, encoding="utf-8")
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8-sig"))
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"{path}: UTF-8로 저장해야 합니다") from exc
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"{path}: 형식 오류로 담당자 결론을 읽을 수 없습니다 ({exc})") from exc
     return {"conclusion": str(data.get("conclusion", "")).strip(), "verdicts": dict(data.get("verdicts", {}))}
@@ -301,7 +303,6 @@ def write_pdf(html_path: Path, pdf_path: Path) -> str | None:
     browser = find_browser()
     if browser is None:
         return "Edge나 Chrome을 찾지 못했습니다. report.html을 열어 직접 PDF로 인쇄하세요."
-    pdf_path.unlink(missing_ok=True)
     # 쓰고 있는 브라우저 창과 섞이지 않도록 임시 프로필을 쓴다
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as profile:
         try:
@@ -332,6 +333,7 @@ def create_report(cfg: ProjectConfig, case: Case, rules: dict, baseline: dict | 
     review = _review(case.dir / REVIEW_FILE)
     figures = plot_report(result, case.dir / "report_figures", rules["limits"]["yplus_max"])
     path = case.dir / REPORT_HTML
+    (case.dir / REPORT_PDF).unlink(missing_ok=True)  # 새 HTML 옆에 예전 PDF가 남지 않게
     path.write_text(render_html(cfg, result, rules, figures, review, comparison,
                                 baseline["case"].name if baseline else None), encoding="utf-8")
     error = write_pdf(path, case.dir / REPORT_PDF) if pdf else None

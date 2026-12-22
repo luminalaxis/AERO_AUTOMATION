@@ -495,7 +495,11 @@ text = Path("run.jou").read_text(encoding="utf-8")
 assert "read-case-data" in text and Path("../g6.dat.h5").is_file()
 if "FAIL" in Path("../mode.txt").read_text():
     print("Error: license"); sys.exit(0)
-Path("forces.txt").write_text("new")
+import re
+for name in re.findall(r'"([^"]+\.(?:csv|txt))"', Path("export.jou").read_text(encoding="utf-8")):
+    Path(name).write_text("new")
+if "PARTIAL" in Path("../mode.txt").read_text():
+    Path("surface_main.csv").unlink()
 if "/solve/iterate 50" in text:
     assert text.index("/solve/report-files/edit") < text.index("/solve/iterate 50") < text.index("write-case-data")
     Path("coef-rfile.out").write_text(\'"r"\\n("Iteration" "cx" "cy")\\n\' + "".join(f"{i} 0.06 -3.0\\n" for i in range(1, 51)))
@@ -503,22 +507,41 @@ if "/solve/iterate 50" in text:
 '''
 
 
-def test_extend_and_export_keep_originals_on_failure(project):
-    from aero_automation.resume import resume_case
-    from aero_automation.results import parse_report_file
-    from aero_automation.runner import read_status
+@pytest.fixture
+def resumable(project):
+    """g6에 저장된 결과가 있고, 원래 폴더는 시험 뒤 그대로 되돌린다."""
+    import shutil
 
     cfg = load_config(project)
     case = build_cases(cfg)[0]
+    keep = cfg.root / "keep"
+    shutil.rmtree(keep, ignore_errors=True)
+    shutil.copytree(case.dir, keep)
     fake = cfg.root / "resume.py"
     fake.write_text(RESUME_SOLVER, encoding="utf-8")
     cfg.solver.command = ["${python}", fake.as_posix()]
-    with pytest.raises(ConfigError, match="dat.h5"):
-        resume_case(cfg, case)
     for name in ("g6.cas.h5", "g6.dat.h5"):
         (case.dir / name).write_text("old", encoding="utf-8")
     (case.dir / "run.jou").write_text('/solve/report-files/edit "coef-rfile" file-name "coef-rfile.out" q\n'
                                       '/solve/iterate 1200\n/file/write-case-data "g6.cas.h5"\n/exit yes\n', encoding="utf-8")
+    (case.dir / "mode.txt").write_text("OK", encoding="utf-8")
+    yield cfg, case
+    shutil.rmtree(case.dir)
+    shutil.copytree(keep, case.dir)
+
+
+def test_extend_and_export_keep_originals_on_failure(resumable):
+    from aero_automation.resume import resume_case
+    from aero_automation.results import parse_report_file
+    from aero_automation.runner import read_status
+
+    cfg, case = resumable
+    for name in ("g6.cas.h5", "g6.dat.h5"):
+        (case.dir / name).unlink()
+    with pytest.raises(ConfigError, match="dat.h5"):
+        resume_case(cfg, case)
+    for name in ("g6.cas.h5", "g6.dat.h5"):
+        (case.dir / name).write_text("old", encoding="utf-8")
     before = (case.dir / "coef-rfile.out").read_text(encoding="utf-8")
     (case.dir / "mode.txt").write_text("FAIL", encoding="utf-8")
     with pytest.raises(ConfigError, match="license"):
@@ -535,3 +558,90 @@ def test_extend_and_export_keep_originals_on_failure(project):
     assert [r[0] for r in rows] == list(range(1, 1251)) and rows[-1][2] == -3.0
     assert (case.dir / "g6.dat.h5").read_text(encoding="utf-8") == "new"
     assert read_status(case)["extended_iterations"] == 50 and not (case.dir / "_resume").exists()
+
+
+def _contents(case):
+    return {p.name: p.read_bytes() for p in case.dir.iterdir() if p.is_file() and not p.name.endswith(".lock")}
+
+
+def test_interrupted_move_restores_every_file(resumable, monkeypatch):
+    import os
+    from aero_automation import resume
+
+    cfg, case = resumable
+    before, real = _contents(case), os.replace
+
+    def locked(src, dst):
+        if str(src).endswith("coef-rfile.out") and "_resume" == os.path.basename(os.path.dirname(src)):
+            raise PermissionError("열려 있음")
+        return real(src, dst)
+
+    monkeypatch.setattr(resume.os, "replace", locked)
+    with pytest.raises(ConfigError, match="원래 결과"):
+        resume.resume_case(cfg, case, 50)
+    assert _contents(case) == before
+    monkeypatch.setattr(resume.os, "replace", real)
+    resume.resume_case(cfg, case, 50)  # 다시 하면 성공하고 이력도 한 번만 붙는다
+    assert (case.dir / "coef-rfile.out").read_text(encoding="utf-8").splitlines()[-1].startswith("1250 ")
+
+
+def test_leftover_backup_is_restored_first(resumable):
+    from aero_automation import resume
+
+    cfg, case = resumable
+    backup = case.dir / resume.BACKUP_DIR  # 파일을 옮기던 중 PC가 꺼진 상태
+    backup.mkdir()
+    (case.dir / "g6.dat.h5").replace(backup / "g6.dat.h5")
+    resume.resume_case(cfg, case)
+    assert (case.dir / "g6.dat.h5").read_text(encoding="utf-8") == "old" and not backup.exists()
+
+
+def test_partial_export_and_concurrent_run_are_rejected(resumable):
+    from aero_automation import resume
+
+    cfg, case = resumable
+    (case.dir / "mode.txt").write_text("PARTIAL", encoding="utf-8")
+    before = _contents(case)
+    with pytest.raises(ConfigError, match="surface_main.csv"):
+        resume.resume_case(cfg, case, 50)
+    assert _contents(case) == before
+    with resume._case_lock(case), pytest.raises(ConfigError, match="이미"):
+        resume.resume_case(cfg, case)
+
+
+def test_extend_removes_old_report_and_rejects_case_dir_paths(resumable):
+    from aero_automation import resume
+
+    cfg, case = resumable
+    for name in ("report.html", "report.pdf"):
+        (case.dir / name).write_text("old", encoding="utf-8")
+    resume.resume_case(cfg, case, 50)
+    assert not (case.dir / "report.html").exists() and not (case.dir / "report.pdf").exists()
+    with (case.dir / "run.jou").open("a", encoding="utf-8") as f:
+        f.write(f'/display/save-picture "{case.dir.as_posix()}/a.png"\n')
+    with pytest.raises(ConfigError, match="case_dir"):
+        resume.resume_case(cfg, case, 50)
+
+
+def test_plan_keeps_records_of_finished_cases(project):
+    folder = _dir(project, "g8")
+    path = folder / "case.json"
+    solved = path.read_text(encoding="utf-8").replace('"base_case_sha1": null', '"base_case_sha1": "solved"')
+    path.write_text(solved, encoding="utf-8")
+    assert main(["-c", str(project), "plan"]) == 0
+    assert "solved" in solved and path.read_text(encoding="utf-8") == solved
+
+
+def test_one_bad_file_does_not_stop_the_batch(project, capsys):
+    review = _dir(project, "g6") / "review.toml"
+    main(["-c", str(project), "report", "--only", "g6"])
+    text = review.read_bytes()
+    (_dir(project, "g8") / "report.pdf").write_text("이전 PDF", encoding="utf-8")
+    review.write_bytes('conclusion = "한글"'.encode("cp949"))
+    try:
+        assert main(["-c", str(project), "report"]) == 1
+    finally:
+        review.write_bytes(text)
+    out = capsys.readouterr()
+    assert "g6: 보고서 실패" in out.err and "UTF-8" in out.err and "g8: 신뢰성" in out.out
+    assert not (_dir(project, "g8") / "report.pdf").exists()  # 새 HTML 옆에 예전 PDF를 남기지 않음

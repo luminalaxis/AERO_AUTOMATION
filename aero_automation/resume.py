@@ -5,22 +5,27 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import shutil
 import subprocess
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
-from .casedata import EXPORT_FILES, EXPORT_JOURNAL
+from .casedata import EXPORT_JOURNAL
 from .cases import Case
 from .config import ConfigError, ProjectConfig
 from .meshing import MIN_OQ
-from .report import solved_mesh_info
+from .report import REPORT_HTML, REPORT_PDF, solved_mesh_info
 from .results import parse_report_file
-from .runner import (IS_WINDOWS, JOURNAL_NAME, LOG_NAME, TRANSCRIPT_NAME, _kill_tree, _posix, _scan_errors,
-                     _write_status, build_command, read_status, write_export_journal)
+from .runner import (IS_WINDOWS, JOURNAL_NAME, LOG_NAME, STATUS_NAME, TRANSCRIPT_NAME, _kill_tree, _posix, _scan_errors,
+                     build_command, read_status, write_export_journal)
 
 WORK_DIR = "_resume"
+BACKUP_DIR = "_resume_backup"
+LOCK_NAME = "_resume.lock"
 
 
 def _saved_case(case: Case) -> Path:
@@ -39,8 +44,11 @@ def resume_journal(saved: Path, original: str, iterations: int) -> str:
         save = next((i for i, ln in enumerate(lines) if ln.startswith("/file/write-case-data")), None)
         if save is None:
             raise ConfigError("원래 저널에 /file/write-case-data가 없어 계산을 연장할 수 없습니다.")
-        out += [ln for ln in lines if ln.startswith("/solve/report-files/")]
-        out += [f"/solve/iterate {iterations}", *lines[save:]]
+        kept = [ln for ln in lines if ln.startswith("/solve/report-files/")]
+        if any(p in ln for p in (_posix(saved.parent), str(saved.parent)) for ln in [*kept, *lines[save:]] if ln[:1] != ";"):
+            raise ConfigError("저널이 결과를 ${case_dir} 절대 경로로 저장해 원래 결과를 덮어쓸 수 있습니다. "
+                              "파일 이름만 쓰도록 저널을 고치고 다시 해석하세요.")
+        out += [*kept, f"/solve/iterate {iterations}", *lines[save:]]
         if not any(EXPORT_JOURNAL in ln for ln in lines):
             stop = next((i for i, ln in enumerate(out) if ln.startswith(("/file/stop-transcript", "/exit"))), len(out))
             out.insert(stop, f'/file/read-journal "{EXPORT_JOURNAL}"')
@@ -61,25 +69,82 @@ def merge_history(old: Path, new: Path, target: Path) -> None:
     target.write_text("\n".join([text, *lines]) + "\n", encoding="utf-8")
 
 
+@contextmanager
+def _case_lock(case: Case):
+    """같은 케이스를 두 프로세스가 동시에 이어서 처리하지 못하게 한다 (프로세스가 죽으면 OS가 자동으로 푼다)."""
+    with (case.dir / LOCK_NAME).open("a+") as f:
+        try:
+            if IS_WINDOWS:
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise ConfigError(f"{case.name}: 이미 다른 extend/export가 처리하고 있습니다.") from None
+        yield
+
+
+def _restore(case: Case) -> None:
+    """백업해 둔 원래 파일을 되돌린다 (옮기는 중 실패했거나 PC가 꺼진 경우)."""
+    backup = case.dir / BACKUP_DIR
+    if backup.is_dir():
+        for path in backup.iterdir():
+            os.replace(path, case.dir / path.name)
+        backup.rmdir()
+
+
+def _swap_in(case: Case, new_files: list[Path], obsolete: list[Path]) -> None:
+    """새 파일을 케이스 폴더로 옮긴다. 도중에 실패하거나 중단되면 전부 원래대로 되돌린다."""
+    backup = case.dir / BACKUP_DIR
+    backup.mkdir()
+    added = []
+    try:
+        for path in [*(case.dir / p.name for p in new_files), *obsolete]:
+            if path.is_file():
+                os.replace(path, backup / path.name)
+        for path in new_files:
+            os.replace(path, case.dir / path.name)
+            added.append(case.dir / path.name)
+        os.replace(backup, case.dir / f"{BACKUP_DIR}_done")  # 여기서 확정: 이후에는 되돌리지 않는다
+    except BaseException as exc:
+        for path in added:
+            path.unlink(missing_ok=True)
+        _restore(case)
+        if isinstance(exc, OSError):
+            raise ConfigError(f"{case.name}: 결과 파일을 바꾸지 못해 원래 결과로 되돌렸습니다 ({exc}). "
+                              "파일을 연 프로그램을 닫고 다시 하세요.") from exc
+        raise
+    shutil.rmtree(case.dir / f"{BACKUP_DIR}_done", ignore_errors=True)
+
+
 def resume_case(cfg: ProjectConfig, case: Case, iterations: int = 0) -> None:
     """iterations > 0이면 그만큼 더 계산하고, 0이면 분석 데이터만 다시 내보낸다. 실패하면 ConfigError."""
-    status = read_status(case)
-    if status.get("state") != "done":
-        raise ConfigError(f"{case.name}: 끝난 케이스만 이어서 처리할 수 있습니다 (상태 {status.get('state')}).")
+    if read_status(case).get("state") != "done":
+        raise ConfigError(f"{case.name}: 끝난 케이스만 이어서 처리할 수 있습니다 (상태 {read_status(case).get('state')}).")
     if case.mesh is None:
         raise ConfigError("분석 데이터 내보내기에는 [mesh] 설정이 필요합니다.")
+    with _case_lock(case):
+        _restore(case)
+        _resume(cfg, case, iterations)
+
+
+def _resume(cfg: ProjectConfig, case: Case, iterations: int) -> None:
+    status = read_status(case)
     if iterations:
         oq = (solved_mesh_info(case) or {}).get("min_orthogonal_quality")
         if oq is None or oq < MIN_OQ:
             raise ConfigError(f"{case.name}: 해석에 쓴 메쉬의 직교 품질이 {'기록에 없어' if oq is None else f'{oq:.3f}이라'} "
                               f"연장하지 않습니다 (기준 {MIN_OQ}). run --force로 다시 해석하세요.")
     saved = _saved_case(case)
+    journal = resume_journal(saved, (case.dir / JOURNAL_NAME).read_text(encoding="utf-8"), iterations)
     work = case.dir / WORK_DIR
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir()
-    original = (case.dir / JOURNAL_NAME).read_text(encoding="utf-8")
-    (work / JOURNAL_NAME).write_text(resume_journal(saved, original, iterations), encoding="utf-8")
-    os.replace(write_export_journal(cfg, case), work / EXPORT_JOURNAL)
+    for old in (work, case.dir / f"{BACKUP_DIR}_done"):
+        shutil.rmtree(old, ignore_errors=True)
+    work.mkdir(exist_ok=True)
+    (work / JOURNAL_NAME).write_text(journal, encoding="utf-8")
+    export = write_export_journal(cfg, case, work)
     start = time.monotonic()
     with (work / LOG_NAME).open("w", encoding="utf-8", errors="replace") as f:
         proc = subprocess.Popen(build_command(cfg, case), cwd=work, stdout=f, stderr=subprocess.STDOUT,
@@ -91,26 +156,26 @@ def resume_case(cfg: ProjectConfig, case: Case, iterations: int = 0) -> None:
         finally:
             if proc.poll() is None:
                 _kill_tree(proc)
+    names = re.findall(r'"([^"/]+\.(?:csv|txt))"', export.read_text(encoding="utf-8"))
+    missing = [n for n in names if not (work / n).is_file()]
     error = f"종료 코드 {code}" if code else _scan_errors([work / LOG_NAME, work / TRANSCRIPT_NAME], cfg.results.error_patterns)
-    exported = [p for pattern in EXPORT_FILES for p in work.glob(pattern)]
-    if error or not exported:
-        raise ConfigError(f"{case.name}: 이어서 처리하지 못했습니다 ({error or '내보낸 파일 없음'}). "
+    if error or missing:
+        raise ConfigError(f"{case.name}: 이어서 처리하지 못했습니다 ({error or '내보내지 못한 파일: ' + ', '.join(missing)}). "
                           f"원래 결과는 그대로이고 기록은 {work}에 있습니다.")
-    moved = exported + [work / EXPORT_JOURNAL]
+    moved = [export, *(work / n for n in names)]
     if iterations:
-        new_files = list(work.glob("*.cas.h5")) + list(work.glob("*.dat.h5"))
-        reports = [p for pattern in cfg.results.report_files for p in work.glob(pattern)]
-        if len(new_files) < 2 or not reports:
+        new_files = [*work.glob("*.cas.h5"), *work.glob("*.dat.h5")]
+        reports = sorted({p for pattern in cfg.results.report_files for p in work.glob(pattern)})
+        old_reports = {p.name for pattern in cfg.results.report_files for p in case.dir.glob(pattern)}
+        if len(new_files) < 2 or not reports or {p.name for p in reports} != old_reports:
             raise ConfigError(f"{case.name}: 연장한 결과 파일이나 힘 이력이 없습니다. 원래 결과는 그대로입니다 ({work}).")
         for new in reports:
-            if (case.dir / new.name).is_file():
-                merge_history(case.dir / new.name, new, new)
-        moved += [*new_files, *reports, *work.glob("*.png"), work / TRANSCRIPT_NAME]
-    for path in moved:
-        if path.is_file():
-            os.replace(path, case.dir / path.name)
-    if iterations:
+            merge_history(case.dir / new.name, new, new)
         status["elapsed_sec"] = round((status.get("elapsed_sec") or 0) + time.monotonic() - start, 1)
         status["extended_iterations"] = status.get("extended_iterations", 0) + iterations
-        _write_status(case, **status)
+        (work / STATUS_NAME).write_text(json.dumps(status, ensure_ascii=False, indent=2), encoding="utf-8")
+        moved += [*new_files, *reports, *work.glob("*.png"), work / STATUS_NAME]
+        moved += [p for p in [work / TRANSCRIPT_NAME] if p.is_file()]
+    # 이전 데이터로 만든 보고서는 새 데이터와 맞지 않으므로 함께 치운다 (담당자의 review.toml은 그대로)
+    _swap_in(case, moved, [case.dir / REPORT_HTML, case.dir / REPORT_PDF])
     shutil.rmtree(work, ignore_errors=True)
