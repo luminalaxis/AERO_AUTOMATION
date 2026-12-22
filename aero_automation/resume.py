@@ -26,6 +26,7 @@ from .runner import (IS_WINDOWS, JOURNAL_NAME, LOG_NAME, STATUS_NAME, TRANSCRIPT
 WORK_DIR = "_resume"
 BACKUP_DIR = "_resume_backup"
 LOCK_NAME = "_resume.lock"
+READ_EXPORT = f'/file/read-journal "{EXPORT_JOURNAL}"'  # 뒤에 빈 줄 필요: Fluent은 빈 줄까지 파일 이름으로 읽는다
 
 
 def _saved_case(case: Case) -> Path:
@@ -51,9 +52,9 @@ def resume_journal(saved: Path, original: str, iterations: int) -> str:
         out += [*kept, f"/solve/iterate {iterations}", *lines[save:]]
         if not any(EXPORT_JOURNAL in ln for ln in lines):
             stop = next((i for i, ln in enumerate(out) if ln.startswith(("/file/stop-transcript", "/exit"))), len(out))
-            out.insert(stop, f'/file/read-journal "{EXPORT_JOURNAL}"')
+            out[stop:stop] = [READ_EXPORT, ""]
     else:
-        out += [f'/file/read-journal "{EXPORT_JOURNAL}"', "/file/stop-transcript", "/exit yes"]
+        out += [READ_EXPORT, "", "/file/stop-transcript", "/exit yes"]
     return "\n".join(out) + "\n"
 
 
@@ -61,8 +62,10 @@ def merge_history(old: Path, new: Path, target: Path) -> None:
     """이전 힘 이력 뒤에 새 이력을 붙인다. 새 반복 번호가 1부터 다시 시작하면 이어지게 고친다."""
     headers, rows = parse_report_file(old)
     new_headers, new_rows = parse_report_file(new)
-    if new_headers != headers or not new_rows:
+    if new_headers != headers or len(new_rows) < 2:
         raise ConfigError(f"{new.name}: 연장한 힘 이력이 비었거나 열이 이전과 다릅니다.")
+    if rows and new_rows[0] == rows[-1]:  # Fluent은 이어서 계산할 때 마지막 반복을 한 번 더 적는다
+        new_rows = new_rows[1:]
     offset = max(0.0, rows[-1][0] + 1 - new_rows[0][0]) if rows else 0.0
     text = old.read_text(encoding="utf-8", errors="replace").rstrip("\n")
     lines = [" ".join([f"{r[0] + offset:.0f}", *(repr(v) for v in r[1:])]) for r in new_rows]

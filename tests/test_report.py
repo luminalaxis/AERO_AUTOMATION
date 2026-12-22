@@ -645,3 +645,23 @@ def test_one_bad_file_does_not_stop_the_batch(project, capsys):
     out = capsys.readouterr()
     assert "g6: 보고서 실패" in out.err and "UTF-8" in out.err and "g8: 신뢰성" in out.out
     assert not (_dir(project, "g8") / "report.pdf").exists()  # 새 HTML 옆에 예전 PDF를 남기지 않음
+
+
+def test_resume_journal_ends_file_list_with_blank_line(tmp_path):
+    from aero_automation.resume import resume_journal
+
+    saved = tmp_path / "a.cas.h5"
+    for text in (resume_journal(saved, "", 0), resume_journal(saved, '/file/write-case-data "a.cas.h5"\n/exit yes\n', 10)):
+        assert '/file/read-journal "export.jou"\n\n' in text  # Fluent은 빈 줄까지 파일 이름으로 읽는다
+
+
+def test_merge_history_with_continued_numbering(tmp_path):
+    from aero_automation.resume import merge_history
+    from aero_automation.results import parse_report_file
+
+    head = '"r"\n("Iteration" "cx" "cy")\n'
+    old, new, out = tmp_path / "o.out", tmp_path / "n.out", tmp_path / "m.out"
+    old.write_text(head + "1 0.1 1.0\n2 0.2 2.0\n", encoding="utf-8")
+    new.write_text(head + "2 0.2 2.0\n3 0.3 3.0\n", encoding="utf-8")  # 실제 Fluent: 마지막 반복부터 다시 기록
+    merge_history(old, new, out)
+    assert [r[0] for r in parse_report_file(out)[1]] == [1, 2, 3]
