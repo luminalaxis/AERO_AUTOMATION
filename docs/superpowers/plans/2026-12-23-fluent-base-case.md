@@ -1,5 +1,7 @@
 # Fluent 베이스 케이스 자동 생성 + 파일럿 1케이스 구현 계획
 
+> **구현 완료 (2026-12-23).** 실제 구현은 PyFluent 대신 Fluent에 내장된 Python을 쓴다. 그래서 추가 설치가 필요 없다.
+
 > **작업 에이전트용:** superpowers:subagent-driven-development로 작업별 실행. 체크박스로 진행을 표시한다.
 
 **목표:** `aero-auto base-case`로 베이스 케이스를 만들고, 리어윙 1케이스를 실제 Fluent 2026 R1에서 결과 정리까지 완주한다.

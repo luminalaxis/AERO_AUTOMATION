@@ -86,7 +86,7 @@ body{font:15px/1.6 'Malgun Gothic','Apple SD Gothic Neo',sans-serif;color:#1c243
 h1{font-size:24px;margin:0 0 4px}h2{font-size:18px;margin:32px 0 10px;border-bottom:2px solid #1c2430;padding-bottom:4px}
 h3{font-size:15px;margin:18px 0 6px}table{border-collapse:collapse;width:100%;margin:8px 0;font-size:13.5px}
 th,td{border-bottom:1px solid #d5dae1;padding:5px 8px;text-align:left;vertical-align:top}th{background:#f2f4f7}
-td.n{text-align:right;font-variant-numeric:tabular-nums}.muted{color:#5c6675}.bad{color:#a61b1b;font-weight:700}
+.st{white-space:nowrap}th.n,td.n{text-align:right;font-variant-numeric:tabular-nums}.muted{color:#5c6675}.bad{color:#a61b1b;font-weight:700}
 .warn{color:#8a5200;font-weight:700}.good{color:#176639;font-weight:700}.box{border:1px solid #d5dae1;padding:10px 14px;margin:8px 0}
 img{max-width:100%}figure{margin:12px 0}figcaption{font-size:13px;color:#5c6675}.write{min-height:110px;white-space:pre-wrap}
 @media print{body{margin:0;max-width:none;font-size:12px}h2{break-after:avoid}figure,.box,tr{break-inside:avoid}}
@@ -106,14 +106,15 @@ def _num(v, spec: str = ".4g") -> str:
 
 
 def _tag(text: str) -> str:
-    return f'<span class="{_LEVEL_CLASS.get(text, "")}">{_e(text)}</span>'
+    return f'<span class="st {_LEVEL_CLASS.get(text, "")}">{_e(text)}</span>'
 
 
 def _table(head: list[str], rows: list[list[str]]) -> str:
     """칸은 이미 이스케이프된 HTML. 숫자 칸은 ("n", 값) 튜플로 준다."""
     def cell(c):
         return f'<td class="n">{c[1]}</td>' if isinstance(c, tuple) else f"<td>{c}</td>"
-    return ("<table><tr>" + "".join(f"<th>{_e(h)}</th>" for h in head) + "</tr>"
+    return ("<table><tr>" + "".join(
+        f'<th class="n">{_e(h)}</th>' if rows and isinstance(rows[0][i], tuple) else f"<th>{_e(h)}</th>" for i, h in enumerate(head)) + "</tr>"
             + "".join("<tr>" + "".join(cell(c) for c in r) + "</tr>" for r in rows) + "</table>")
 
 
@@ -126,7 +127,7 @@ def _figure(path: Path | None, caption: str) -> str:
 
 
 def _status(f: Finding) -> str:
-    return _tag(f.level) if f.status == FOUND else f'<span class="muted">{_e(f.status)}</span>'
+    return _tag(f.level) if f.status == FOUND else f'<span class="muted st">{_e(f.status)}</span>'
 
 
 def _finding_box(f: Finding, verdicts: dict) -> str:

@@ -17,11 +17,13 @@ project.toml (2단/3단 세트, 형상·지상고·받음각·속도 스윕)
    │ mesh   남은 형상만 gmsh 자동 메쉬 → Fluent .msh  (속도만 다른 케이스는 메쉬 공유, CPU 코어 수만큼 동시에)
    │        직사각형 영역: inlet / outlet / top / ground(moving wall)
    │        + geometry.png, mesh.png, mesh_slot1/2.png, mesh_le.png, mesh_domain.png, 직교 품질
+   │ base-case  Fluent 베이스 케이스 자동 생성 (처음 한 번)
    │ check  Fluent 없이 실행 준비 점검: 베이스 케이스, 메쉬, 경계 이름, 저널, 경로, 디스크·시간 추정
    │ run    케이스별 저널 생성 → fluent 2ddp -t4 -hidden -wait -i run.jou
-   │        (transcript 시작 → base_2el/3el.cas.h5 읽기 → 메쉬 교체 → 속도/기준값 변경 → 계산 → 컨투어 이미지)
+   │        (transcript 시작 → base_2el/3el.cas.h5 읽기 → 메쉬 교체 → 속도/기준값 변경 → 계산 → 컨투어 이미지 → 분석 데이터)
    │        --priority: 스팟 체크 → 유망한 형상 순서
    │ collect
+   │ report 케이스별 규칙 기반 해석 보고서 (HTML, PDF)
    ▼
 runs/screening/      저충실도 추정, 민감도 그래프, 선별 결과
 runs/summary.csv     케이스별 조건 + Cl, Cd, L/D (요소별 포함), 단위 폭당 양력·항력 [N/m]
@@ -69,6 +71,10 @@ aero-auto mesh             # 남은 형상만 메쉬 생성 (형상 872개, 4코
 ```
 
 ```bash
+aero-auto base-case        # Fluent 베이스 케이스 자동 생성 (처음 한 번)
+```
+
+```bash
 aero-auto check            # Fluent 실행 전 점검 (아래 "Fluent 실행 순서" 참고)
 ```
 
@@ -82,6 +88,10 @@ aero-auto status           # 진행 상태
 
 ```bash
 aero-auto collect          # 결과 다시 정리 (summary, ranking, 그래프)
+```
+
+```bash
+aero-auto report --pdf     # 끝난 케이스의 해석 보고서 (아래 "해석 보고서" 참고)
 ```
 
 - `--only "2el_4412c375*"`: 일부 케이스만 실행 (와일드카드, 그룹 이름도 가능)
@@ -139,7 +149,7 @@ Fluent를 돌리기 전에 할 수 있는 것은 `screen` → `mesh` → `check`
 | 1 | `aero-auto screen` | 25,344 → 3,484 케이스 (스팟 체크 형상 8개 × 대표 받음각 = 28 케이스 포함). 4코어 5~10분 |
 | 2 | `aero-auto mesh` | 남은 케이스의 메쉬 872개 (4코어 동시 생성 약 50분, 실패 0개) |
 | 3 | `aero-auto check` | 아래 항목 점검. `[오류]`, `[할 일]`이 없을 때까지 |
-| 4 | Fluent GUI | 베이스 케이스 `base_2el.cas.h5`, `base_3el.cas.h5` ([docs/FLUENT_BASE_CASE.md](docs/FLUENT_BASE_CASE.md), 잔차 기준 1e-6 포함) |
+| 4 | `aero-auto base-case` | 베이스 케이스 `base_2el.cas.h5`, `base_3el.cas.h5` 자동 생성 (GUI로 만들려면 [docs/FLUENT_BASE_CASE.md](docs/FLUENT_BASE_CASE.md)) |
 | 5 | `run --only <파일럿>` | 2단·3단 파일럿 1개씩([아래](#파일럿-확인-순서)). `transcript.txt`, `convergence.png`, 이미지 확인 후 `check`로 실제 시간·디스크 재추정 |
 | 6 | `-c mesh_study.toml mesh/run/gci` | 메쉬 독립성 12 케이스 → 본 배치 메쉬의 GCI ([아래](#메쉬-독립성-확인-mesh_level-refine-gci)) |
 | 7 | `run --stage1 --priority` → `collect` | 1단계 172 케이스: 스팟 체크 + 계열·조건별 대표 형상의 전체 받음각. 스크리닝이 뺀 쪽이 CFD에서 더 좋다는 경고가 없는지 확인 |
@@ -586,7 +596,7 @@ aero-auto -c mesh_study.toml gci
 
 ## Fluent 베이스 케이스 만들기 (최초 1회, 2단·3단 각각)
 
-**자동 생성 (권장):** 필요한 메쉬를 만들고 Fluent를 한 번 실행해 아래 설정을 모두 적용한 뒤, 저장한 파일을 다시 열어 확인합니다. PyFluent는 필요 없고, 파일당 1분 안쪽입니다. 이미 있는 파일은 `--force` 없이는 바꾸지 않습니다. 경계가 inlet/outlet인 영역(지면, `farfield_shape = "box"`)만 지원합니다.
+**자동 생성 (권장):** 필요한 메쉬를 만들고 Fluent를 한 번 실행해 아래 설정을 모두 적용한 뒤, 저장한 파일을 다시 열어 확인합니다. PyFluent는 필요 없고, 파일당 약 1분입니다. 이미 있는 파일은 `--force` 없이는 바꾸지 않습니다. 경계가 inlet/outlet인 영역(지면, `farfield_shape = "box"`)만 지원합니다.
 
 ```bash
 aero-auto base-case
