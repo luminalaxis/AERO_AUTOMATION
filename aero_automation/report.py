@@ -226,7 +226,7 @@ def render_html(cfg: ProjectConfig, result: dict, rules: dict, figures: dict[str
     p.append(_table(["요소", f"{lift} [N/m]", "비율", "압력항력 [N/m]", "마찰항력 [N/m]"], [
         [_e(n), ("n", _num(e["load_N"], ".2f")), ("n", _num(e["load_share"], ".0%")), ("n", _num(e["drag_p_N"], ".2f")),
          ("n", _num(e["drag_v_N"], ".2f"))] for n, e in m["elements"].items()]))
-    p.append('<p class="muted">폭 1 m당 값. 압력항력이 음수면 앞으로 당기는 힘(앞전 흡입)입니다.</p>')
+    p.append('<p class="muted">폭 1 m당 값. 요소별 힘은 평균 구간의 값(기록이 없으면 마지막 반복), 항력 구성은 마지막 반복의 값입니다. 압력항력이 음수면 앞으로 당기는 힘(앞전 흡입)입니다.</p>')
 
     p.append("<h2>6. 유동 분석</h2>")
     if result["blocked"]:

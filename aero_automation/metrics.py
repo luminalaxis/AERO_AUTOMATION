@@ -16,13 +16,15 @@ HISTORY_WINDOW = 500   # 힘 변화를 비교하는 평균 구간 (최근 500회
 MIN_RUN = 3            # 전단응력 부호가 이 개수 이상 이어져야 박리·재부착으로 본다 (한두 셀의 잡음 제외)
 STAGNATION_SKIP = 0.01 # 정체점에서 이 거리[코드] 안쪽의 부호 변화는 무시
 TE_LIMIT = 0.985       # 이보다 뒤(x/c)는 뒷전 면의 영향이라 판정에 쓰지 않는다
+MIN_REATTACH = 0.02    # 부착 구간이 이 거리[코드]보다 짧으면 재부착으로 보지 않는다 (박리를 놓치지 않게)
+COEF_FLOOR = (0.1, 0.001)  # 힘 변화 비율의 분모 최솟값 (Cl, Cd). Cl이 0에 가까운 대칭 익형 대비
 MIN_BUBBLE = 0.005     # 이보다 짧은 역류 구간[코드]은 버블로 보지 않는다
 
 ELEMENT_KEYS = ("cp_min", "cp_min_xc", "recovery", "recovery_slope", "sep_xc", "bubble_start", "bubble_end",
                 "bubble_length", "reversed_first", "reversed_count", "sep_xc_pressure", "yplus_max", "yplus_over", "load_N", "load_share",
                 "load_ratio", "drag_p_N", "drag_v_N")
 CASE_KEYS = ("orthogonal_quality", "force_change", "iters", "conv_state", "cl_amplitude", "snapshot_error", "mass_imbalance", "yplus_over_total",
-             "has_ground", "ground_speed_error", "drag_pressure_share", "drag_main_part", "wake_loss_first",
+             "has_ground", "ground_speed_error", "drag_pressure_share", "wake_loss_first",
              "wake_loss_last", "wake_growth", "wake_growth_x")
 
 
@@ -65,15 +67,15 @@ def branches(line: dict, downforce: bool) -> dict[str, dict[str, np.ndarray]]:
 def reversed_zones(branch: dict) -> list[tuple[float, float | None]]:
     """역류 구간 [(시작 x/c, 재부착 x/c 또는 None)]. None = 뒷전까지 이어진 박리."""
     ok = (branch["dist"] > STAGNATION_SKIP) & (branch["xc"] < TE_LIMIT)
-    xc, tau = branch["xc"][ok], branch["tau"][ok]
+    xc, tau, dist = branch["xc"][ok], branch["tau"][ok], branch["dist"][ok]
     zones, start, i = [], None, 0
     while i < len(tau):
         run = 1
         while i + run < len(tau) and (tau[i + run] < 0) == (tau[i] < 0):
             run += 1
         reverse = tau[i] < 0
-        at_end = i + run == len(tau)
-        if (run >= MIN_RUN or at_end and start is not None) and reverse != (start is not None):
+        long_enough = reverse or dist[min(i + run, len(tau) - 1)] - dist[i] >= MIN_REATTACH
+        if run >= MIN_RUN and long_enough and reverse != (start is not None):
             if i == 0:
                 x = float(xc[0])
             else:
@@ -121,13 +123,14 @@ def _integrate(f: np.ndarray, x: np.ndarray) -> float:
 
 
 def _wake(data: CaseData, q: float, chord: float) -> dict:
-    """후류 단면마다 전압 손실 ∫(p_t,최대 − p_t)dy / (q·c)와 이웃 단면 사이 최대 증가 비율."""
+    """후류 단면마다 전압 손실 ∫(q − p_t)dy / (q·c)와 이웃 단면 사이 최대 증가 비율."""
+    # 기준은 자유류 전압(게이지 정압 0이므로 q). 단면 최댓값을 쓰면 한 점의 오버슈트가 폭 전체에 곱해진다
     loss = []
     for name in sorted(n for n in data.sections if n.startswith("wake-")):
         s = data.sections[name]
         order = np.argsort(s["y"])
         y, pt = s["y"][order], s["p_total"][order]
-        loss.append((float(s["x"][0]), _integrate(pt.max() - pt, y) / (q * chord)))
+        loss.append((float(s["x"][0]), _integrate(q - pt, y) / (q * chord)))
     if not loss:
         return {}
     out = {"wake_loss_first": loss[0][1], "wake_loss_last": loss[-1][1]}
@@ -142,9 +145,9 @@ def force_change(history) -> float | None:
     if history is None or len(history[0]) < 2 * HISTORY_WINDOW:
         return None
     changes = []
-    for h in history:
+    for h, floor in zip(history, COEF_FLOOR):
         new, old = np.mean(h[-HISTORY_WINDOW:]), np.mean(h[-2 * HISTORY_WINDOW:-HISTORY_WINDOW])
-        changes.append(abs(new - old) / abs(old) if old else math.inf)
+        changes.append(abs(new - old) / max(abs(old), floor))
     return float(max(changes))
 
 
@@ -191,6 +194,10 @@ def case_metrics(data: CaseData, row: dict, geom: Geometry, history=None, mesh_i
         load = sum(m["load_N"] for m in elements.values())
         if cl:  # 표면·단면 데이터는 마지막 반복의 순간값: 평균 힘과 얼마나 다른지
             case["snapshot_error"] = abs(load / (q * chord * cl) - 1)
+        if all(isinstance(row.get(f"cl-{n}"), float) for n in elements):  # 있으면 평균 힘을 쓴다
+            for n, m in elements.items():
+                m["load_N"] = q * chord * row[f"cl-{n}"]
+            load = sum(m["load_N"] for m in elements.values())
         for m in elements.values():
             if load:
                 m["load_share"] = m["load_N"] / load
@@ -199,6 +206,5 @@ def case_metrics(data: CaseData, row: dict, geom: Geometry, history=None, mesh_i
         drag = pressure + sum(m["drag_v_N"] for m in elements.values())
         if drag > 0:
             case["drag_pressure_share"] = pressure / drag
-        case["drag_main_part"] = max(elements, key=lambda n: elements[n]["drag_p_N"] + elements[n]["drag_v_N"])
     case.update(_wake(data, q, chord))
     return {"case": case, "elements": elements, "lines": lines}

@@ -45,7 +45,7 @@ id = "CONV_04"
 title = "힘 진동"
 when = "conv_state == 'oscillating' and cl_amplitude > 0"
 level = "주의"
-fact = "힘이 수렴하지 않고 진동함 (진폭이 평균 Cl의 {cl_amplitude:.1%}). 표면·단면 그림과 박리 위치는 마지막 반복의 순간값이며, 이때의 힘은 평균과 {snapshot_error:.1%} 다름"
+fact = "힘이 수렴하지 않고 진동함 (최대-최소 폭이 평균 Cl의 {cl_amplitude:.1%}). 표면·단면 그림과 박리 위치는 마지막 반복의 순간값이며, 이때의 힘은 평균과 {snapshot_error:.1%} 다름"
 
 [[reliability]]
 id = "MASS_01"
@@ -140,7 +140,7 @@ id = "DRAG_01"
 title = "항력 원인"
 when = "drag_pressure_share > 0.8"
 level = "정보"
-fact = "항력의 {drag_pressure_share:.0%}가 압력항력이고 {drag_main_part}의 비중이 가장 큼"
+fact = "항력의 {drag_pressure_share:.0%}가 압력항력"
 candidates = ["박리 또는 두꺼운 후류", "플랩 투영 면적"]
 check = ["요소별 압력·마찰항력", "후류 전압"]
 provisional = true

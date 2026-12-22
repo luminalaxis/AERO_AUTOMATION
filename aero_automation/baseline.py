@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-CONDITIONS = {"velocity": "속도", "aoa": "받음각", "ground_clearance": "지상고", "ground_ref": "지상고 기준",
+CONDITIONS = {"velocity": "속도", "density": "밀도", "aoa": "받음각", "flow_angle": "유동 각도", "ground_clearance": "지상고", "ground_ref": "지상고 기준",
               "downforce": "양력 방향", "turbulence_model": "난류 모델"}
 # 형상·속도에 따라 자동으로 바뀌는 항목이라 메쉬 규칙 비교에서 뺀다
 _MESH_IGNORED = ("chord", "reynolds", "timeout")
@@ -126,18 +126,22 @@ def compare_cases(new: dict, base: dict, gci: dict[str, float]) -> Comparison:
         if a is not None and b is not None:
             out.elements.append({"element": n, "delta_N": a - b, "changed": n in out.modified})
     out.elements.sort(key=lambda e: -abs(e["delta_N"]))
-    if out.elements and out.modified and abs(out.elements[0]["delta_N"]) > 0 and not out.elements[0]["changed"]:
+    # 요소별 불확도는 따로 없으므로 전체 양력의 유의성 기준을 쓴다. 기준을 모르면 원인 위치도 말하지 않는다
+    limit = next((q["limit"] for q in out.quantities if q["name"] != "항력"), None)
+    if not out.elements or limit is None or abs(out.elements[0]["delta_N"]) <= limit:
+        return out
+    if out.modified and not out.elements[0]["changed"]:
         top = out.elements[0]["element"]
         downstream = names.index(top) > min(names.index(n) for n in out.modified)
         out.warning = (f"수정하지 않은 {top}에서 힘이 가장 크게 변함: "
                        + ("하류 간섭 의심" if downstream else "뒤 요소가 앞 요소에 주는 간섭 의심"))
     l1, l0 = new["metrics"]["lines"], base["metrics"]["lines"]
-    if len(l1) == len(m1) and len(l0) == len(m0) and out.elements and out.elements[0]["delta_N"]:
+    if len(l1) == len(m1) and len(l0) == len(m0):
         xs = np.concatenate([ln["x"] for ln in (*l1.values(), *l0.values())])
         grid = np.linspace(xs.min(), xs.max(), 41)
         d = (0.5 * r1.get("density", 1.225) * r1["velocity"] ** 2)
         step = np.diff(_cumulative(l1, d, bool(r1.get("downforce")), grid)
                        - _cumulative(l0, d, bool(r1.get("downforce")), grid))
         k = int(np.argmax(abs(step)))
-        out.location = f"힘 차이가 가장 큰 구간: x = {grid[k]:.3f} ~ {grid[k + 1]:.3f} m ({step[k]:+.1f} N/m)"
+        out.location = f"힘 차이가 가장 큰 구간: x = {grid[k]:.3f} ~ {grid[k + 1]:.3f} m ({step[k]:+.1f} N/m, 마지막 반복의 표면 압력 기준)"
     return out

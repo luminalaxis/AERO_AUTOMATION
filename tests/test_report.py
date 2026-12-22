@@ -167,11 +167,52 @@ def test_reattaching_bubble_is_not_separation(tmp_path, geom):
     assert (m["bubble_start"], m["bubble_end"]) == (pytest.approx(0.3, abs=0.01), pytest.approx(0.42, abs=0.01))
 
 
+def test_short_positive_patch_does_not_hide_separation(geom):
+    el = geom.elements[1]
+    line = surface_line(surface(el, separation=0.5), el, CHORD)
+    b = branches(line, True)["suction"]
+    last = int(np.flatnonzero(b["xc"] < 0.985)[-1])
+    patches = (slice(last, last + 1), (b["xc"] > 0.905) & (b["xc"] < 0.92))  # 뒷전 앞 한 셀, 0.015c 구간
+    for patch in patches:
+        tau = b["tau"].copy()
+        tau[patch] = 1
+        zones = reversed_zones({**b, "tau": tau})
+        assert len(zones) == 1 and zones[0] == (pytest.approx(0.5, abs=0.01), None)
+
+
+def test_non_finite_surface_values_are_not_clear(tmp_path, geom, rules):
+    write_case(tmp_path / "c", geom)
+    path = tmp_path / "c" / "surface_flap1.csv"
+    rows = path.read_text(encoding="utf-8").splitlines()
+    rows[5] = ",".join([*rows[5].split(",")[:3], *(["nan"] * 4)])
+    path.write_text("\n".join(rows), encoding="utf-8")
+    data = load_case_data(tmp_path / "c", ["main", "flap1"])
+    assert any("surface_flap1.csv" in p for p in data.problems)
+    m = case_metrics(data, ROW, geom, history(), {"min_orthogonal_quality": 0.3})
+    assert {f.rule: f.status for f in check_reliability(m, rules)}["YPLUS_01"] == UNKNOWN
+    assert {f.key: f.status for f in apply_rules(m, rules)}["SEP_01_flap1"] == UNKNOWN
+
+
+def test_element_loads_use_averaged_coefficients(tmp_path, geom):
+    data = write_case(tmp_path / "c", geom)
+    m = case_metrics(data, {**ROW, "cl": 1.5, "cl-main": 1.2, "cl-flap1": 0.3}, geom, history())
+    assert m["elements"]["main"]["load_N"] == pytest.approx(1.2 * Q * CHORD)  # 마지막 반복 값 100 N이 아님
+    assert m["elements"]["flap1"]["load_share"] == pytest.approx(0.2)
+    assert m["case"]["snapshot_error"] == pytest.approx(abs(130 / (Q * CHORD * 1.5) - 1))
+
+
+def test_wake_loss_ignores_local_overshoot(tmp_path, geom):
+    data = write_case(tmp_path / "c", geom)
+    before = case_metrics(data, ROW, geom, history())["case"]["wake_loss_first"]
+    data.sections["wake-1"]["p_total"][0] = 1.03 * Q  # 한 점의 수치 오버슈트
+    assert case_metrics(data, ROW, geom, history())["case"]["wake_loss_first"] == pytest.approx(before, rel=0.01)
+
+
 def test_loads_drag_and_wake(tmp_path, geom):
     m = metrics_of(tmp_path, geom)
     assert m["elements"]["main"]["load_N"] == 100 and m["elements"]["flap1"]["load_N"] == 30
     assert sum(e["load_share"] for e in m["elements"].values()) == pytest.approx(1)
-    assert m["case"]["drag_pressure_share"] == pytest.approx(7 / 8.5) and m["case"]["drag_main_part"] == "flap1"
+    assert m["case"]["drag_pressure_share"] == pytest.approx(7 / 8.5)
     x0, y0, x1, y1 = section_lines(geom, CHORD)["wake-1"]
     expected = 0.8 * 0.05 * math.sqrt(math.pi) * (y1 - y0) / CHORD
     assert m["case"]["wake_loss_first"] == pytest.approx(expected, rel=0.02)
@@ -181,6 +222,7 @@ def test_loads_drag_and_wake(tmp_path, geom):
 def test_force_change_needs_1000_iterations():
     assert force_change(history(999)) is None and force_change(None) is None
     assert force_change(history(1200, 2.0, 2.03)) == pytest.approx(0.015)
+    assert force_change(history(1200, 1e-5, 2e-5)) < 0.01  # 대칭 익형 0°처럼 Cl이 0에 가까운 경우
 
 
 # ---------------------------------------------------------------- 규칙
@@ -270,7 +312,7 @@ def test_same_case_has_no_difference(tmp_path, geom):
 
 def test_comparison_blocked_when_conditions_differ(tmp_path, geom):
     a = analyzed(tmp_path, geom, "a")
-    for row, info, text in (({"velocity": 25.0}, None, "속도"), ({"aoa": 5}, None, "받음각"),
+    for row, info, text in (({"velocity": 25.0}, None, "속도"), ({"aoa": 5}, None, "받음각"), ({"flow_angle": 2.0}, None, "유동 각도"), ({"density": 1.1}, None, "밀도"),
                             ({"turbulence_model": "kw-sst"}, None, "난류 모델"), ({"turbulence_model": None}, None, "기록 없음"),
                             (None, {"refine": 1.5}, "refine")):
         c = compare_cases(a, analyzed(tmp_path, geom, "b", row, info), {})
@@ -289,6 +331,15 @@ def test_change_in_unmodified_element_warns(tmp_path, geom):
     x = [float(v) for v in c.location.split("x = ")[1].split(" m")[0].split(" ~ ")]
     flap_x = geom.elements[1].xy[:, 0] * CHORD
     assert flap_x.min() - 0.02 <= x[0] and x[1] <= flap_x.max() + 0.02  # 실제로 바뀐 플랩 위치
+
+
+def test_noise_does_not_warn_about_interference(tmp_path, geom):
+    base = analyzed(tmp_path, geom, "a")
+    noisy = {"main_chord": 310, "conv_cl_std": 0.2}
+    new = analyzed(tmp_path, geom, "b", noisy, forces={"main": (-5, -101, 1, 0), "flap1": (12, -40, 0.5, 0)}, flap1={"scale": 1.5})
+    for gci in ({"cl": 0.01, "cd": 0.02}, {}):  # 진동보다 작은 변화, 격자 오차를 모르는 경우
+        c = compare_cases(new, base, gci)
+        assert c.elements[0]["delta_N"] == 10 and not c.warning and not c.location
 
 
 def test_gci_uses_worst_value_and_rejects_divergent(tmp_path):

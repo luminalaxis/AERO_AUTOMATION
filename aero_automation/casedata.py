@@ -90,6 +90,8 @@ def _read_table(path: Path, required: tuple[str, ...]) -> dict[str, np.ndarray]:
     data = np.array([[float(v) for v in ln.split(",")] for ln in lines[1:] if ln.strip()])
     if data.ndim != 2 or data.shape[1] != len(header):
         raise ValueError("열 개수가 머리글과 다름")
+    if not np.isfinite(data).all():  # NaN 비교는 항상 거짓이라 규칙이 "이상 없음"으로 잘못 판정한다
+        raise ValueError("숫자가 아닌 값(NaN)이 있음")
     return {c: data[:, header.index(c)] for c in required}
 
 
