@@ -23,7 +23,7 @@ from .cases import Case
 from .config import ConfigError, ProjectConfig
 from .convergence import coefficient_history
 from .geometry import build_geometry
-from .meshing import INFO_FILE
+from .meshing import INFO_FILE, OQ_VERSION
 from .metrics import case_metrics
 from .results import parse_report_file, summarize_case
 from .rules import CLEAR, FOUND, NOT_APPLICABLE, UNKNOWN, Finding, apply_rules, check_reliability
@@ -43,6 +43,17 @@ conclusion = """
 '''
 
 
+def solved_mesh_info(case: Case) -> dict | None:
+    """이 해석에 쓴 메쉬의 기록. 예전 정의로 잰 직교 품질은 실제보다 높으므로 뺀다."""
+    path = case.dir / INFO_FILE
+    if not path.is_file():
+        return None
+    info = json.loads(path.read_text(encoding="utf-8"))
+    if info.get("oq_version") != OQ_VERSION:
+        info.pop("min_orthogonal_quality", None)
+    return info
+
+
 def analyze(cfg: ProjectConfig, case: Case, rules: dict) -> dict:
     """보고서와 비교에 필요한 모든 값을 모은다. 끝나지 않은 케이스는 ConfigError."""
     if read_status(case).get("state") != "done":
@@ -54,8 +65,7 @@ def analyze(cfg: ProjectConfig, case: Case, rules: dict) -> dict:
         if not isinstance(row.get(key), (int, float)) or row[key] <= 0:
             raise ConfigError(f"{case.name}: 케이스 변수 {key}가 필요합니다 ([derived] 참고).")
     geom = build_geometry(case.mesh.geometry_params, cfg.root)
-    info_path = case.mesh.dir / INFO_FILE
-    mesh_info = json.loads(info_path.read_text(encoding="utf-8")) if info_path.is_file() else None
+    mesh_info = solved_mesh_info(case)
     history = None
     for path in sorted({p for pattern in cfg.results.report_files for p in case.dir.glob(pattern)}):
         history = history or coefficient_history(*parse_report_file(path), row.get("flow_angle", row.get(cfg.results.x_param)),

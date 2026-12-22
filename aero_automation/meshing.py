@@ -25,6 +25,7 @@ ROTATED_WAKE_ANGLES = (-5.0, 0.0, 5.0)  # 날개를 회전하는 방식(rotate_a
 MESH_FILE = "mesh.msh"
 INFO_FILE = "mesh_info.json"
 ERROR_FILE = "mesh_error.txt"
+MIN_OQ = 0.1    # 이보다 낮은 메쉬는 설정으로도 해석에 쓸 수 없다
 OQ_VERSION = 2  # 2 = 삼각형 등체적 왜도 포함 + 불량 삼각형 국소 수정. 버전 1 메쉬는 Fluent보다 품질을 높게 봤으므로 다시 만든다
 
 
@@ -82,6 +83,8 @@ class MeshSettings:
             raise ConfigError("[mesh] box_upstream, box_height는 0보다, box_downstream은 1(시위)보다 커야 합니다.")
         if not obj.refine > 0:
             raise ConfigError(f"[mesh] refine은 0보다 커야 합니다: {obj.refine}")
+        if not obj.min_orthogonal_quality >= MIN_OQ:
+            raise ConfigError(f"[mesh] min_orthogonal_quality는 {MIN_OQ} 이상이어야 합니다: {obj.min_orthogonal_quality}")
         return obj
 
     def first_cell_height(self) -> float:
@@ -600,21 +603,29 @@ def _generate(job: MeshJob, root: Path, plots: bool) -> dict:
             continue
         finally:
             gmsh.finalize()
-        if q_min < s.min_quality:
-            errors.append(f"시도 {attempt}: 최소 셀 품질 {q_min:.3f} < {s.min_quality}")
-            continue
         nodes = nodes * s.chord
-        stats = write_msh(job.mesh_file, nodes, cells, boundaries)
-        check = check_msh(job.mesh_file)
+        try:
+            stats = write_msh(job.mesh_file, nodes, cells, boundaries)
+            check = check_msh(job.mesh_file)
+        except ValueError as exc:
+            errors.append(f"시도 {attempt}: {exc}")
+            continue
         if check["bad_cells"] or check["open_cells"]:
-            raise ConfigError(f"Fluent 메쉬 검증 실패 ({job.name}): {check}")
+            errors.append(f"시도 {attempt}: 뒤집힌 셀 {check['bad_cells']}개, 닫히지 않은 셀 {check['open_cells']}개")
+            continue
         for cell in check["worst_cells"]:
             cell["near"] = _nearest_element(geom, cell["x"] / s.chord, cell["y"] / s.chord)
+        def positions(cells):
+            return ", ".join(f"({c['x']:.5f}, {c['y']:.5f}) m {c['near']} 근처 {c['oq']:.3f}" for c in cells)
+
+        if q_min < s.min_quality:
+            errors.append(f"시도 {attempt}: 최소 셀 품질 {q_min:.3f} < {s.min_quality}, 직교 품질이 낮은 셀 "
+                          + positions(check["worst_cells"]))
+            continue
         if check["min_orthogonal_quality"] < s.min_orthogonal_quality:
             errors.append(f"시도 {attempt}: 최소 직교 품질 {check['min_orthogonal_quality']:.3f} < "
-                          f"{s.min_orthogonal_quality:g}, 불량 셀 " + ", ".join(
-                              f"({c['x']:.5f}, {c['y']:.5f}) m {c['near']} 근처 {c['oq']:.3f}"
-                              for c in check["worst_cells"] if c["oq"] < s.min_orthogonal_quality))
+                          f"{s.min_orthogonal_quality:g} (0.1 미만 {check['cells_oq_below_0.1']}개), 불량 셀 "
+                          + positions(c for c in check["worst_cells"] if c["oq"] < s.min_orthogonal_quality))
             continue
         break
     else:

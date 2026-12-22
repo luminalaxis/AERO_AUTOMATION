@@ -14,6 +14,7 @@ from aero_automation.cli import main
 from aero_automation.config import ConfigError, load_config
 from aero_automation.geometry import build_geometry
 from aero_automation.metrics import branches, case_metrics, force_change, reversed_zones, surface_line
+from aero_automation.report import analyze
 from aero_automation.rules import CLEAR, FOUND, NOT_APPLICABLE, UNKNOWN, apply_rules, check_reliability, load_rules
 
 V, CHORD = 20.0, 0.3
@@ -447,6 +448,27 @@ def test_review_survives_regeneration_and_is_escaped(project):
     assert main(["-c", str(project), "report", "--only", "g8"]) == 1  # 깨진 파일은 덮어쓰지 않고 알림
     assert path.read_text(encoding="utf-8") == "conclusion = 깨진"
     path.write_text(text, encoding="utf-8")
+
+
+def test_case_keeps_quality_of_the_mesh_it_was_solved_on(project):
+    from aero_automation.resume import resume_case
+
+    cfg = load_config(project)
+    case = build_cases(cfg)[0]
+    shared, own = case.mesh.dir / "mesh_info.json", case.dir / "mesh_info.json"
+    original, solved = shared.read_text(encoding="utf-8"), own.read_text(encoding="utf-8")
+    try:
+        shared.write_text(json.dumps({**json.loads(original), "min_orthogonal_quality": 0.9}), encoding="utf-8")  # 나중에 다시 만든 메쉬
+        result = analyze(cfg, case, load_rules())
+        assert result["metrics"]["case"]["orthogonal_quality"] == json.loads(solved)["min_orthogonal_quality"] != 0.9
+        for bad in ({"min_orthogonal_quality": 0.02}, {"oq_version": 1}):
+            own.write_text(json.dumps({**json.loads(solved), **bad}), encoding="utf-8")
+            with pytest.raises(ConfigError, match="직교 품질"):
+                resume_case(cfg, case, 50)
+        assert {f.rule: f.status for f in analyze(cfg, case, load_rules())["reliability"]}["MESH_01"] == UNKNOWN  # 예전 정의
+    finally:
+        shared.write_text(original, encoding="utf-8")
+        own.write_text(solved, encoding="utf-8")
 
 
 def test_rerun_removes_old_exports(project):

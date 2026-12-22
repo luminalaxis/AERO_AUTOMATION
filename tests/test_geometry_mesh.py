@@ -324,3 +324,38 @@ def test_repair_fixes_sliver_without_moving_fixed_nodes():
     # 좋은 메쉬는 그대로
     same, _, n = repair_triangles(np.array([[0, 0], [1, 0], [0.5, 0.8]], float), [(0, 1, 2)], fixed=set())
     assert n == 0 and same[2].tolist() == [0.5, 0.8]
+
+
+def test_oq_limit_cannot_be_lowered():
+    from aero_automation.config import ConfigError
+    from aero_automation.meshing import MeshSettings
+
+    assert MeshSettings.from_dict({"min_orthogonal_quality": 0.2}).min_orthogonal_quality == 0.2
+    for value in (0, 0.099, float("nan")):
+        with pytest.raises(ConfigError, match="0.1"):
+            MeshSettings.from_dict({"min_orthogonal_quality": value})
+
+
+def test_sicn_failure_lists_positions(tmp_path, monkeypatch):
+    from aero_automation.config import ConfigError
+    from aero_automation.meshing import generate_mesh
+
+    cfg, case, used = _oq_project(tmp_path, monkeypatch, [0.3] * 4)
+    case.mesh.settings.min_quality = 0.999
+    with pytest.raises(ConfigError, match="최소 셀 품질") as err:
+        generate_mesh(case.mesh, cfg.root, plots=False)
+    assert len(used) == 4 and "(1.00000, -0.02000) m" in str(err.value)
+
+
+def test_all_bad_cells_are_listed(tmp_path):
+    nodes = [[0.0, 0.0], [0.0, 1.0]]
+    cells = []
+    for i in range(1, 9):  # 심하게 기울어진 평행사변형 8개
+        nodes += [[i * 1.0, 0.0], [i * 1.0, 1.0]]
+        cells.append((2 * i - 2, 2 * i, 2 * i + 1, 2 * i - 1))
+    nodes = np.array(nodes)
+    nodes[1::2, 0] += 30
+    edges = [(2 * i - 2, 2 * i) for i in range(1, 9)] + [(16, 17)] + [(2 * i + 1, 2 * i - 1) for i in range(8, 0, -1)] + [(1, 0)]
+    write_msh(tmp_path / "s.msh", nodes, cells, [Boundary("wall", "wall", edges)])
+    check = check_msh(tmp_path / "s.msh")
+    assert check["cells_oq_below_0.1"] == 8 == len(check["worst_cells"])

@@ -152,6 +152,9 @@ def read_msh(path: Path) -> dict:
     return {"nodes": np.array(nodes), "faces": faces, "zones": zones, "names": names}
 
 
+MAX_LISTED_CELLS = 50  # 불량 셀이 아주 많을 때 오류 메시지가 끝없이 길어지지 않게
+
+
 def check_msh(path: Path) -> dict:
     """Fluent 규칙(c0 왼쪽)으로 셀 면적을 다시 계산해 모든 셀이 닫히고 면적이 양수인지 확인."""
     data = read_msh(path)
@@ -179,12 +182,12 @@ def check_msh(path: Path) -> dict:
         "open_cells": int((count < 3).sum()),
         "min_orthogonal_quality": float(oq.min()),
         "cells_oq_below_0.1": int((oq < 0.1).sum()),
-        "worst_cells": _worst_cells(nodes, faces, oq),
+        "worst_cells": _worst_cells(nodes, faces, oq, min(max(5, int((oq < 0.1).sum())), MAX_LISTED_CELLS)),
         "names": data["names"],
     }
 
 
-def _worst_cells(nodes: np.ndarray, faces: list, oq: np.ndarray, n: int = 5) -> list[dict]:
+def _worst_cells(nodes: np.ndarray, faces: list, oq: np.ndarray, n: int) -> list[dict]:
     """직교 품질이 가장 낮은 셀 n개의 위치(셀을 이루는 면의 중점 평균)와 품질. 낮은 순."""
     out = []
     for cell in np.argsort(oq, kind="stable")[:n]:

@@ -28,7 +28,8 @@ LOG_NAME = "solver.log"
 # 나오지 않아서, 오류·발산·잔차는 이 파일에서 읽는다.
 TRANSCRIPT_NAME = "transcript.txt"
 # 다시 실행할 때 지우는 이전 결과 (Fluent가 덮어쓰기 확인을 물으면 배치 저널이 꼬이거나 멈춘다)
-STALE_OUTPUTS = ("*.png", TRANSCRIPT_NAME, "*.cas.h5", "*.dat.h5", "*.cas.gz", "*.dat.gz", *EXPORT_FILES)
+STALE_OUTPUTS = ("*.png", TRANSCRIPT_NAME, "*.cas.h5", "*.dat.h5", "*.cas.gz", "*.dat.gz", *EXPORT_FILES,
+                 "mesh_info.json")
 MESH_WORKERS_DEFAULT_MAX = 8  # mesh -j 를 주지 않았을 때 동시에 만들 메쉬 수의 상한 (메모리 고려)
 STATUS_NAME = "status.json"
 PARAMS_NAME = "case.json"
@@ -325,6 +326,12 @@ def run_case(cfg: ProjectConfig, case: Case, template_text: str | None = None,
         _write_status(case, state="failed", message=msg)
         return RunResult(case, "failed", msg)
     prepare_case(cfg, case, template_text)
+    if case.mesh is not None:
+        # 메쉬 폴더는 나중에 다시 만들어질 수 있으므로, 이 해석에 쓴 메쉬의 품질 기록을 케이스에 남긴다
+        from .meshing import INFO_FILE
+
+        if (case.mesh.dir / INFO_FILE).is_file():
+            shutil.copyfile(case.mesh.dir / INFO_FILE, case.dir / INFO_FILE)
     cmd = build_command(cfg, case)
     log_path = case.dir / LOG_NAME
     timeout = cfg.solver.timeout_minutes * 60 if cfg.solver.timeout_minutes else None

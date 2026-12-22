@@ -14,6 +14,8 @@ from pathlib import Path
 from .casedata import EXPORT_FILES, EXPORT_JOURNAL
 from .cases import Case
 from .config import ConfigError, ProjectConfig
+from .meshing import MIN_OQ
+from .report import solved_mesh_info
 from .results import parse_report_file
 from .runner import (IS_WINDOWS, JOURNAL_NAME, LOG_NAME, TRANSCRIPT_NAME, _kill_tree, _posix, _scan_errors,
                      _write_status, build_command, read_status, write_export_journal)
@@ -66,6 +68,11 @@ def resume_case(cfg: ProjectConfig, case: Case, iterations: int = 0) -> None:
         raise ConfigError(f"{case.name}: 끝난 케이스만 이어서 처리할 수 있습니다 (상태 {status.get('state')}).")
     if case.mesh is None:
         raise ConfigError("분석 데이터 내보내기에는 [mesh] 설정이 필요합니다.")
+    if iterations:
+        oq = (solved_mesh_info(case) or {}).get("min_orthogonal_quality")
+        if oq is None or oq < MIN_OQ:
+            raise ConfigError(f"{case.name}: 해석에 쓴 메쉬의 직교 품질이 {'기록에 없어' if oq is None else f'{oq:.3f}이라'} "
+                              f"연장하지 않습니다 (기준 {MIN_OQ}). run --force로 다시 해석하세요.")
     saved = _saved_case(case)
     work = case.dir / WORK_DIR
     shutil.rmtree(work, ignore_errors=True)
