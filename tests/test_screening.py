@@ -300,3 +300,49 @@ def test_forces_per_span():
     q = 0.5 * 1.225 * 20.0**2
     assert row["lift_N_per_m"] == pytest.approx(q * 0.15 * 1.5)
     assert row["drag_N_per_m"] == pytest.approx(q * 0.15 * 0.05)
+
+
+def test_force_objective_screens_by_chord_times_cl(tmp_path):
+    """전체 길이가 고정돼 메인 코드가 짧아지는 형상은 Cl만 크고 힘은 작을 수 있다."""
+    (tmp_path / "j.jou").write_text("x", encoding="utf-8")
+    (tmp_path / "project.toml").write_text(textwrap.dedent("""
+        [project]
+        template = "j.jou"
+        [constants]
+        main_airfoil = "4412"
+        [cases]
+        name = "c{main_chord}_a{aoa}"
+        [cases.sweep]
+        main_chord = [200, 400]
+        aoa = [0, 4]
+        [derived]
+        chord = "main_chord / 1000"
+        [screening]
+        protect = []
+        [results]
+        objective = "max_force"
+    """), encoding="utf-8")
+    cfg = load_config(tmp_path / "project.toml")
+    r = screen(cfg, build_cases(cfg), log=lambda *_: None)
+    best = r["conditions"][0]["best"][0]
+    assert r["score_key"] == "force_max_est" and best["main_chord"] == 400
+    assert best["force_max_est"] == pytest.approx(best["cl_max_est"] * 0.4)
+
+
+def test_prefilter_builds_free_stream_shape_once(tmp_path, monkeypatch):
+    from aero_automation import screening
+    from aero_automation.cases import Case
+
+    base = {"main_airfoil": "4412", "main_chord": 300, "rotate_aoa": True}
+    built = []
+    real = screening.build_geometry
+    monkeypatch.setattr(screening, "build_geometry", lambda gp, root: built.append(gp) or real(gp, root))
+    (tmp_path / "j.jou").write_text("x", encoding="utf-8")
+    (tmp_path / "project.toml").write_text('[project]\ntemplate = "j.jou"\n[cases.sweep]\naoa = [0]\n', encoding="utf-8")
+    cfg = load_config(tmp_path / "project.toml")
+    free = [Case(f"f{a}", "", {**base, "aoa": a}, tmp_path) for a in range(5)]
+    ground = [Case(f"g{a}", "", {**base, "aoa": a, "ground_clearance": 40}, tmp_path) for a in range(5)]
+    kept, pruned = screening.prefilter(cfg, free)
+    assert len(kept) == 5 and len(built) == 1  # 회전해도 요소 간격은 같다
+    screening.prefilter(cfg, ground)
+    assert len(built) == 6  # 지면과 겹치는지는 받음각마다 다르다

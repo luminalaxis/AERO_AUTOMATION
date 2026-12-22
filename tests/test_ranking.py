@@ -3,6 +3,8 @@ import csv
 import json
 import textwrap
 
+import pytest
+
 from aero_automation.cases import build_cases
 from aero_automation.config import load_config
 from aero_automation.results import collect, geometry_keys, rank_geometries
@@ -108,3 +110,57 @@ def test_diverged_cases_do_not_rank(tmp_path):
     d30 = next(e for e in r["top"] if e["case_set"] == "2el" and e["flap1_deflection"] == 30)
     assert d30["n_aoa"] == 1 and d30["aoa@cl_max"] == 0
     assert any("발산 판정" in w and "1개" in w for w in r["warnings"])
+
+
+@pytest.fixture
+def project(tmp_path):
+    return make_project(tmp_path)
+
+
+def test_force_objective_ranks_by_newtons_not_by_coefficient(project):
+    """메인 코드가 형상마다 다르면 Cl이 큰 쪽이 실제 힘은 작을 수 있다."""
+    from aero_automation.config import ConfigError
+
+    text = project.read_text(encoding="utf-8")
+    project.write_text(text.replace('objective = "max_cl"', 'objective = "max_force"')
+                       .replace("main_chord = 300", "main_chord = 300\nvelocity = 20.0\nturbulence_model = \"kw-sst\"")
+                       + '\n[derived]\nchord = "main_chord / 1000"\n',
+                       encoding="utf-8")
+    cfg = load_config(project)
+    rows = [{"state": "done", "g": g, "aoa": 0, "cl": cl, "cd": 0.05, "l/d": cl / 0.05, "downforce_N_per_m": n,
+             "conv_state": s} for g, cl, n, s in (("작은 코드", 3.0, 500.0, "converged"), ("큰 코드", 2.0, 600.0, "oscillating"))]
+    ranking = rank_geometries(rows, ["g"], "aoa", "max_force")
+    assert [e["g"] for e in ranking] == ["큰 코드", "작은 코드"]
+    assert ranking[0]["force_max"] == 600 and ranking[0]["aoa@force_max"] == 0 and ranking[0]["conv_state"] == "oscillating"
+    assert [e["g"] for e in rank_geometries(rows, ["g"], "aoa", "max_cl")] == ["작은 코드", "큰 코드"]
+    for case in build_cases(cfg):
+        finish(case, 2.0)
+    assert collect(cfg, build_cases(cfg), plots=True)["top"][0]["force_max"] == pytest.approx(0.5 * 1.225 * 400 * 0.3 * 2)
+    project.write_text(project.read_text(encoding="utf-8").replace("max_force", "max_downforce"), encoding="utf-8")
+    with pytest.raises(ConfigError, match="objective"):
+        load_config(project)
+
+
+def _models(project, base):
+    text = project.read_text(encoding="utf-8").replace("aoa = [0, 4]", 'aoa = [0, 4]\nturbulence_model = ["kw-sst", "transition-sst"]')
+    text = text.replace("_a{aoa}", "_{turbulence_model}_a{aoa}").replace("main_chord = 300", f'main_chord = 300\nbase_case = "{base}"')
+    project.write_text(text, encoding="utf-8")
+    return project
+
+
+def test_turbulence_model_per_case_uses_its_own_base_case_and_ranking(project):
+    cfg = load_config(_models(project, "base_{turbulence_model}.cas.h5"))
+    cases = build_cases(cfg)
+    assert {(c.params["turbulence_model"], c.params["base_case"]) for c in cases} == {
+        ("kw-sst", "base_kw-sst.cas.h5"), ("transition-sst", "base_transition-sst.cas.h5")}
+    for case in cases:
+        finish(case, 2.0 if case.params["turbulence_model"] == "kw-sst" else 1.0)
+    top = collect(cfg, cases, plots=False)["top"]
+    assert {e["turbulence_model"] for e in top if e["rank"] == 1} == {"kw-sst", "transition-sst"}  # 모델이 다르면 순위를 섞지 않음
+
+
+def test_models_cannot_share_one_base_case(project):
+    from aero_automation.config import ConfigError
+
+    with pytest.raises(ConfigError, match="turbulence_model"):
+        build_cases(load_config(_models(project, "base.cas.h5")))

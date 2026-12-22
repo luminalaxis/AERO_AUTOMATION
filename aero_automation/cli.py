@@ -32,7 +32,7 @@ from collections import Counter
 from .banner import print_banner
 from .console import ColorArgumentParser, clear_screen
 from .cases import build_cases, filter_cases, partition_cases
-from .config import ConfigError, load_config
+from .config import OBJECTIVES, ConfigError, load_config
 from .expr import ExpressionError
 from .results import collect
 from .runner import build_command, ensure_meshes, mark_screened, prepare_case, read_status, run_all
@@ -269,12 +269,13 @@ def cmd_mesh(args) -> int:
 def _print_collect(result: dict, cfg) -> None:
     print(f"요약: {result['summary']}")
     if result["ranking"]:
-        key = "ld_max" if cfg.results.objective == "max_ld" else "cl_max"
+        key = OBJECTIVES[cfg.results.objective]
         print(f"형상 순위 ({key} 기준): {result['ranking']}")
         for e in result["top"]:
             desc = ", ".join(f"{k}={v}" for k, v in e.items()
                              if k not in ("rank", "n_aoa", "mesh") and "@" not in k and not k.endswith("_max"))
             extra = f"L/D max {e['ld_max']:.2f}" if "ld_max" in e else ""
+            extra += f"  최대 힘 {e['force_max']:.1f} N/m" if "force_max" in e else ""
             print(f"  {e['rank']}. {desc}  Cl max {e['cl_max']:.3f}  {extra}")
     if result["plots"]:
         print(f"그래프: {result['plots'][0].parent}")

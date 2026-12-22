@@ -62,8 +62,13 @@ class ResultsConfig:
     summary_file: str = "summary.csv"
     x_param: str = "aoa"  # 그래프 x축 / 받음각 변수 이름
     wind_axes: bool = True  # cx, cy 리포트를 받음각으로 회전해 cl, cd 계산
-    objective: str = "max_ld"  # 형상 순위 기준: max_ld (최대 양항비) 또는 max_cl (최대 양력계수)
+    # 형상 순위 기준: max_ld (최대 양항비), max_cl (최대 양력계수), max_force (최대 양력·다운포스 [N/m]).
+    # 메인 코드가 형상마다 다르면 Cl은 짧은 코드가 유리하므로 max_force를 쓴다
+    objective: str = "max_ld"
     split_by: list[str] = field(default_factory=list)  # 조건별로 나눠 순위/그래프/선별 (예: ["speed_kmh"])
+
+
+OBJECTIVES = {"max_ld": "ld_max", "max_cl": "cl_max", "max_force": "force_max"}  # 기준 → 순위표의 열
 
 
 @dataclass
@@ -113,6 +118,8 @@ def load_config(path: str | Path) -> ProjectConfig:
         raise ConfigError("[solver] kind='custom'이면 command를 지정해야 합니다.")
 
     results = ResultsConfig(**data.get("results", {}))
+    if results.objective not in OBJECTIVES:
+        raise ConfigError(f"[results] objective는 {', '.join(OBJECTIVES)} 중 하나여야 합니다: {results.objective!r}")
 
     cases_csv = cases.get("csv")
     sweep = cases.get("sweep", {})

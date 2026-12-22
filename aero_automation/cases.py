@@ -119,6 +119,9 @@ def build_cases(cfg: ProjectConfig) -> list[Case]:
         for key, expression in cfg.derived.items():
             params[key] = evaluate(expression, params)
 
+        if params.get("base_case"):  # 예: "base_3el_{turbulence_model}.cas.h5" → 난류 모델마다 다른 베이스 케이스
+            params["base_case"] = _format(str(params["base_case"]), params, "base_case")
+
         name = params.pop("name", None)
         if name is None:
             name = _format(name_pattern, params, "케이스 이름") if name_pattern else f"case_{idx:03d}"
@@ -135,11 +138,24 @@ def build_cases(cfg: ProjectConfig) -> list[Case]:
         case_dir = cfg.output_dir / group / name if group else cfg.output_dir / name
         cases.append(Case(name=name, group=group, params=params, dir=case_dir))
 
+    check_shared_base_cases(cases)
     _set_rotation(cases, cfg)
     _set_flow_angle(cases, cfg.results.x_param)
     if cfg.mesh is not None:
         _attach_meshes(cases, cfg)
     return cases
+
+
+def check_shared_base_cases(cases: list[Case]) -> None:
+    """난류 설정은 베이스 케이스에 들어 있으므로, 설정이 다른 케이스가 같은 파일을 쓰면 한쪽은 엉뚱한 모델로 풀린다."""
+    first: dict[str, Case] = {}
+    for c in cases:
+        name = c.params.get("base_case")
+        other = first.setdefault(str(name), c) if name else c
+        for key in ("turbulence_model", "turbulence_intensity"):
+            if other.params.get(key) != c.params.get(key):
+                raise ConfigError(f"베이스 케이스 {name}을 같이 쓰는 케이스들의 {key}가 다릅니다 ({other.params.get(key)} / "
+                                  f'{c.params.get(key)}). 파일 이름을 나누세요 (예: base_case = "base_{{{key}}}.cas.h5").')
 
 
 def _set_rotation(cases: list[Case], cfg: ProjectConfig) -> None:

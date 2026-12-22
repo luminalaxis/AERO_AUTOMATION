@@ -8,7 +8,7 @@ import re
 from pathlib import Path
 
 from .cases import Case
-from .config import ProjectConfig, safe_name
+from .config import OBJECTIVES, ProjectConfig, safe_name
 from .convergence import DIVERGED, OSCILLATING, ConvergenceConfig, classify, coefficient_history, solver_log_info
 from .meshing import mesh_name
 from .runner import LOG_NAME, TRANSCRIPT_NAME, read_status
@@ -184,6 +184,10 @@ def has_result(row: dict) -> bool:
             and row.get("conv_state") != DIVERGED)
 
 
+def _force(row: dict) -> float | None:
+    return row.get("downforce_N_per_m", row.get("lift_N_per_m"))
+
+
 def rank_geometries(rows: list[dict], keys: list[str], x_param: str, objective: str,
                     split_by: list[str] = ()) -> list[dict]:
     """형상별 최대 Cl/L/D. split_by가 있으면 그 조건(예: 속도)마다 따로 순위를 매긴다.
@@ -202,10 +206,16 @@ def rank_geometries(rows: list[dict], keys: list[str], x_param: str, objective: 
             best_ld = max(with_ld, key=lambda r: r["l/d"])
             entry.update({"ld_max": best_ld["l/d"], f"{x_param}@ld_max": best_ld.get(x_param),
                           "cl@ld_max": best_ld["cl"], "cd@ld_max": best_ld.get("cd")})
+        with_n = [r for r in rs if isinstance(_force(r), float)]
+        if with_n:
+            best_n = max(with_n, key=_force)
+            entry.update({"force_max": _force(best_n), f"{x_param}@force_max": best_n.get(x_param)})
+        best = {"max_ld": best_ld if with_ld else None, "max_force": best_n if with_n else None}.get(objective, best_cl)
+        entry["conv_state"] = best.get("conv_state") if best else None  # 1위가 진동 케이스의 평균값인지 보이게
         if "geometry" in rs[0]:
             entry["geometry"] = rs[0]["geometry"]
         ranking.append(entry)
-    sort_key = "ld_max" if objective == "max_ld" else "cl_max"
+    sort_key = OBJECTIVES[objective]
     ranking.sort(key=lambda e: (tuple(e.get(k) for k in split_by), -e.get(sort_key, float("-inf"))))
     counter: dict[tuple, int] = {}
     for e in ranking:
@@ -224,6 +234,8 @@ def collect(cfg: ProjectConfig, cases: list[Case], plots: bool = True) -> dict:
 
     keys = geometry_keys(cfg, cases)
     split_by = [k for k in cfg.results.split_by if k in keys]
+    if len({r.get("turbulence_model") for r in rows}) > 1 and "turbulence_model" not in split_by:
+        split_by.append("turbulence_model")  # 같은 형상도 모델에 따라 Cd가 20% 넘게 달라 한 순위로 섞지 않는다
     keys = [k for k in keys if k not in split_by] + split_by
     ranking = rank_geometries(rows, keys, cfg.results.x_param, cfg.results.objective, split_by)
     if ranking:

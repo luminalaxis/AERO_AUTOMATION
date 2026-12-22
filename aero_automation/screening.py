@@ -28,7 +28,7 @@ from pathlib import Path
 import numpy as np
 
 from .cases import Case
-from .config import ConfigError, ProjectConfig, safe_name
+from .config import OBJECTIVES, ConfigError, ProjectConfig, safe_name
 from .geometry import build_geometry
 from .geometry import geometry_params
 from .meshing import mesh_name, single_thread_blas
@@ -43,7 +43,7 @@ class ScreeningConfig:
     reynolds: float | None = None   # 비우면 케이스 변수 reynolds → [mesh] reynolds → 3e6
     mach: float | None = None       # 비우면 케이스 변수 mach → 0
     transition: str = "turbulent"   # turbulent (Fluent SST 완전난류와 유사) / free
-    metric: str | None = None       # max_ld / max_cl. 비우면 [results] objective
+    metric: str | None = None       # max_ld / max_cl / max_force. 비우면 [results] objective
     protect: list = field(default_factory=lambda: ["*gap", "*overlap", "main_chord", "chord", "ground_clearance"])
     keep_top: int = 3               # 점수 상위 N개 계열은 항상 유지
     keep_within: float = 0.05       # 최고 계열 대비 이 비율 이내면 유지
@@ -98,6 +98,8 @@ def prefilter(cfg: ProjectConfig, cases: list[Case]) -> tuple[list[Case], dict[s
                 break
         if not reason and "main_airfoil" in c.params:
             gp = geometry_params(c.params)
+            if gp.get("ground_clearance") in (None, ""):
+                gp = {k: v for k, v in gp.items() if k not in ("aoa", "rotate_aoa")}  # 회전해도 간격은 같음: 형상당 한 번만
             key = repr(sorted(gp.items()))
             if key not in built:
                 try:
@@ -232,7 +234,11 @@ def screen(cfg: ProjectConfig, cases: list[Case], log=print) -> dict:
     if not cases:
         raise ConfigError("해석 전 제외 단계에서 모든 케이스가 빠졌습니다: " + next(iter(pre_pruned.values())))
     metric = sc.metric or cfg.results.objective
-    score_key = "ld_max_est" if metric == "max_ld" else "cl_max_est"
+    if metric not in OBJECTIVES:
+        raise ConfigError(f"[screening] metric은 {', '.join(OBJECTIVES)} 중 하나여야 합니다: {metric!r}")
+    score_key = OBJECTIVES[metric] + "_est"
+    if metric == "max_force" and any(not isinstance(c.params.get("chord"), (int, float)) for c in cases):
+        raise ConfigError("objective = \"max_force\"에는 케이스 변수 chord [m]가 필요합니다 ([derived] 참고).")
     x_param = cfg.results.x_param
     split_by = cfg.results.split_by
     if any("main_airfoil" not in c.params for c in cases):
@@ -299,6 +305,8 @@ def screen(cfg: ProjectConfig, cases: list[Case], log=print) -> dict:
         else:
             row.update(res)
             row["feasible"] = True
+            if metric == "max_force":  # Cl × 메인 코드 [m]: 같은 속도에서 단위 폭당 힘에 비례
+                row["force_max_est"] = row["cl_max_est"] * gcases[0].params["chord"]
         row["_cases"] = gcases
         row["_cond"] = cond
         geoms.append(row)
@@ -442,7 +450,7 @@ def _flap_separation_warnings(geoms: list[dict], conditions: list, sc: Screening
 
 def check_spot(selection: dict, ranking: list[dict]) -> list[str]:
     """스팟 체크 형상의 CFD 결과가 같은 조건에서 유지된 형상보다 좋으면 경고 메시지를 만든다."""
-    key = "ld_max" if selection.get("metric") == "ld_max_est" else "cl_max"
+    key = str(selection.get("metric", "cl_max_est")).removesuffix("_est")
 
     def in_condition(r: dict, cond: dict) -> bool:
         # 값이 하나뿐인 조건 변수(예: 속도 하나, 세트 하나)는 형상 구분 변수가 아니라서 순위 행에 열이 없다.

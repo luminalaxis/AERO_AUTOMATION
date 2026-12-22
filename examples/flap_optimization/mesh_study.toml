@@ -26,7 +26,7 @@ graphics = true
 timeout_minutes = 120          # 조밀 메쉬는 셀이 약 2.2배라 오래 걸림
 
 [constants]
-turbulence_model = "transition-sst"
+turbulence_model = "kw-sst"    # 본 배치와 같게
 downforce = true
 ground_ref = "lowest"
 iterations = 3000              # 조밀 메쉬는 수렴이 느려서 본 배치(2000)보다 길게
@@ -47,7 +47,7 @@ label = "2el"
 name = "2el_{main_airfoil}c{main_chord}_f{flap1_chord}d{flap1_deflection}g{flap1_gap}_h{ground_clearance}_v{speed_kmh}_a{aoa}_m{mesh_level}"
 
 [cases.set.constants]
-base_case = "base_2el.cas.h5"
+base_case = "base_2el_{turbulence_model}.cas.h5"
 flap1_airfoil = "4412"
 flap1_chord = 150
 flap1_deflection = 30
@@ -59,7 +59,7 @@ label = "3el"
 name = "3el_{main_airfoil}c{main_chord}_f{flap1_chord}d{flap1_deflection}_f{flap2_chord}d{flap2_deflection}g{flap2_gap}_h{ground_clearance}_v{speed_kmh}_a{aoa}_m{mesh_level}"
 
 [cases.set.constants]
-base_case = "base_3el.cas.h5"
+base_case = "base_3el_{turbulence_model}.cas.h5"
 flap1_airfoil = "4412"
 flap1_chord = 150
 flap1_deflection = 25

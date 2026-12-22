@@ -16,7 +16,9 @@ graphics = true
 timeout_minutes = 60
 
 [constants]
-turbulence_model = "transition-sst"   # 베이스 케이스 난류 모델 (transition-sst 또는 kw-sst)
+turbulence_model = "kw-sst"  # 형상 비교 기본값: 수렴이 안정적. transition-sst는 이 날개들에서 힘이 진동함
+                             # 세트나 스윕에 turbulence_model을 쓰면 케이스마다 다르게 적용되고, 베이스 케이스도
+                             # 모델별 파일을 씀 (순위는 모델별로 따로). 최종 후보는 transition-sst로 한 번 더 확인
 downforce = true
 iterations = 2000
 total_length = 600           # [mm] 전체 가로 길이
@@ -39,8 +41,8 @@ label = "3el"
 name = "3el_f{flap1_chord}d{flap1_deflection}g{flap1_gap}_f{flap2_chord}d{flap2_deflection}g{flap2_gap}_v{speed_kmh}_a{aoa}"
 
 [cases.set.constants]
-base_case = "base_3el_free.cas.h5"     # 경계 main, flap1, flap2, inlet, outlet, top, bottom
-base_case_free = "base_3el_free.cas.h5"
+base_case = "base_3el_free_{turbulence_model}.cas.h5"  # 경계 main, flap1, flap2, inlet, outlet, top, bottom
+base_case_free = "base_3el_free_{turbulence_model}.cas.h5"
 
 [cases.set.sweep]
 flap1_chord = [100, 150, 200]          # [mm]
@@ -83,5 +85,5 @@ average_last = 100
 average_last_oscillating = 500  # 진동 케이스는 더 길게 평균
 x_param = "aoa"
 wind_axes = true
-objective = "max_cl"         # 최대 다운포스
+objective = "max_force"      # 최대 다운포스 [N/m]. 메인 코드가 형상마다 달라 Cl로 비교하면 짧은 메인이 유리해짐
 split_by = ["speed_kmh"]

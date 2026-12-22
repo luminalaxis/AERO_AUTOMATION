@@ -20,7 +20,9 @@ graphics = true              # Fluent 컨투어 이미지 저장 (Windows: -hidd
 timeout_minutes = 60
 
 [constants]                  # 모든 케이스 공통 (세트/스윕 값이 우선)
-turbulence_model = "transition-sst"   # 베이스 케이스 난류 모델 (transition-sst 또는 kw-sst)
+turbulence_model = "kw-sst"  # 형상 비교 기본값: 수렴이 안정적. transition-sst는 이 날개들에서 힘이 진동함
+                             # 세트나 스윕에 turbulence_model을 쓰면 케이스마다 다르게 적용되고, 베이스 케이스도
+                             # 모델별 파일을 씀 (순위는 모델별로 따로). 최종 후보는 transition-sst로 한 번 더 확인
 downforce = true             # 뒤집힌 날개: 형상을 위아래로 뒤집고, 양의 aoa = 다운포스 증가 방향
                              # 결과의 cl 은 다운포스 계수(아래 방향 +), 힘은 downforce_N_per_m
 ground_ref = "lowest"        # 지상고 기준: "lowest" = 날개 최하단~지면, "main_le" = 메인 앞전~지면
@@ -41,8 +43,8 @@ label = "2el"
 name = "2el_{main_airfoil}c{main_chord}_f{flap1_chord}d{flap1_deflection}g{flap1_gap}_h{ground_clearance}_v{speed_kmh}_a{aoa}"
 
 [cases.set.constants]
-base_case = "base_2el.cas.h5"    # 경계 main, flap1, ground, inlet, outlet, top 으로 만든 베이스 케이스
-base_case_free = "base_2el_free.cas.h5"  # 리어윙(ground_clearance = "none")용: ground 대신 bottom 벽
+base_case = "base_2el_{turbulence_model}.cas.h5"  # 경계 main, flap1, ground, inlet, outlet, top 으로 만든 베이스 케이스
+base_case_free = "base_2el_free_{turbulence_model}.cas.h5"  # 리어윙(ground_clearance = "none")용: ground 대신 bottom 벽
 flap1_airfoil = "4412"
 flap1_overlap = 5                # [mm] 메인 뒷전 x - 플랩 앞쪽 끝 x
 
@@ -58,8 +60,8 @@ label = "3el"
 name = "3el_{main_airfoil}c{main_chord}_f{flap1_chord}d{flap1_deflection}_f{flap2_chord}d{flap2_deflection}g{flap2_gap}_h{ground_clearance}_v{speed_kmh}_a{aoa}"
 
 [cases.set.constants]
-base_case = "base_3el.cas.h5"    # 경계 main, flap1, flap2, ground, inlet, outlet, top 으로 만든 베이스 케이스
-base_case_free = "base_3el_free.cas.h5"
+base_case = "base_3el_{turbulence_model}.cas.h5"  # 경계 main, flap1, flap2, ground, inlet, outlet, top 으로 만든 베이스 케이스
+base_case_free = "base_3el_free_{turbulence_model}.cas.h5"
 flap1_airfoil = "4412"
 flap1_gap = 6                    # [mm]
 flap1_overlap = 5                # [mm]

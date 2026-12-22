@@ -34,11 +34,7 @@ def base_targets(cfg: ProjectConfig, cases: list[Case]) -> dict[Path, Case]:
         if name:
             if c.mesh is None:
                 raise ConfigError("베이스 케이스 생성에는 [mesh] 설정이 필요합니다.")
-            first = out.setdefault((cfg.root / str(name)).resolve(), c)
-            for key in ("turbulence_model", "turbulence_intensity"):
-                if first.params.get(key) != c.params.get(key):
-                    raise ConfigError(f"{name}: 같은 베이스 케이스를 쓰는 케이스들의 {key}가 다릅니다 "
-                                      f"({first.params.get(key)} / {c.params.get(key)}). 파일 이름을 나누세요.")
+            out.setdefault((cfg.root / str(name)).resolve(), c)
     if not out:
         raise ConfigError("케이스 변수 base_case가 없습니다 ([constants] 또는 [cases.set.constants]에 파일 이름 지정).")
     return out

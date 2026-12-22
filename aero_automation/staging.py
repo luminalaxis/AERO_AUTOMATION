@@ -84,6 +84,7 @@ def stage1_cases(cfg: ProjectConfig, cases: list[Case], per: list[str] | None = 
 
 
 def _metric(cfg: ProjectConfig) -> str:
+    # max_force도 cl로 비교: 받음각끼리, 갭끼리만 비교하고 그 안에서는 메인 코드와 속도가 같아 순서가 같다
     return "l/d" if cfg.results.objective == "max_ld" else "cl"
 
 

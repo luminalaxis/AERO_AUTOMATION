@@ -228,7 +228,7 @@ def main(config: str = "project.toml") -> None:
         row=i, column=0, columnspan=2, sticky="w", pady=4)
     ttk.Checkbutton(t2, text="다운포스 날개 (뒤집힌 날개)", variable=downforce).grid(row=i + 1, column=0, columnspan=2, sticky="w")
     ttk.Label(t2, text="순위 기준").grid(row=i + 2, column=0, sticky="w", pady=4)
-    ttk.Combobox(t2, textvariable=cond_vars["objective"], values=["max_cl", "max_ld"], width=10,
+    ttk.Combobox(t2, textvariable=cond_vars["objective"], values=["max_force", "max_cl", "max_ld"], width=10,
                  state="readonly").grid(row=i + 2, column=1, sticky="w")
     ttk.Label(t2, foreground="#555", justify="left", text=(
         "리어윙(지면 없음) 케이스는 세트의 '베이스 케이스 (리어윙)'을 씁니다: ground 경계 없이 inlet/outlet/top/bottom으로 만든 케이스.\n"

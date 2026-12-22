@@ -5,7 +5,7 @@ import textwrap
 import pytest
 
 from aero_automation.base_case import base_script, base_settings, base_targets, create_base_case
-from aero_automation.cases import build_cases
+from aero_automation.cases import build_cases, check_shared_base_cases
 from aero_automation.config import ConfigError, load_config
 
 PARAMS = {"flap1_airfoil": "4412", "flap2_airfoil": "4412", "velocity": 27.78, "chord": 0.375}
@@ -92,6 +92,6 @@ def test_targets_and_safe_replacement(project, monkeypatch):
 
 def test_shared_base_case_needs_one_physics_setup(project):
     cases = build_cases(project)
-    next(c for c in cases if c.params["base_case"] == "base.cas.h5").params["turbulence_model"] = "kw-sst"
-    with pytest.raises(ConfigError, match="turbulence_model"):
-        base_targets(project, cases)
+    next(c for c in cases if c.params["base_case"] == "base.cas.h5").params["turbulence_intensity"] = 0.1
+    with pytest.raises(ConfigError, match="turbulence_intensity"):
+        check_shared_base_cases(cases)

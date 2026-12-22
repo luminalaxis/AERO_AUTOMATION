@@ -14,6 +14,8 @@ matplotlib.use("Agg")  # 화면 없이 파일로만 저장
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.collections import PolyCollection  # noqa: E402
 
+from .config import OBJECTIVES  # noqa: E402
+
 DPI = 150
 
 
@@ -176,7 +178,7 @@ def plot_screening(geoms: list[dict], params: list[str], score_key: str, x_param
     saved = []
     if not ok:
         return saved
-    label = {"ld_max_est": "est. max L/D", "cl_max_est": "est. max Cl"}[score_key]
+    label = {"ld_max_est": "est. max L/D", "cl_max_est": "est. max Cl", "force_max_est": "est. max Cl x chord [m]"}[score_key]
 
     # 1) 주효과: 변수 값별 점수 분포 (평균선 + 최소~최대 범위 + 개별 형상)
     if params:
@@ -291,7 +293,7 @@ def plot_screening_vs_cfd(pairs: list[tuple[float, float, str]], path: Path, lab
 def plot_condition_trend(ranking: list[dict], cond_key: str, geo_keys: list[str], objective: str,
                          path: Path, top: int = 10) -> Path | None:
     """조건(예: 속도)에 따른 형상별 최대 L/D(또는 Cl) 변화. 평균 상위 형상만 표시."""
-    metric = "ld_max" if objective == "max_ld" else "cl_max"
+    metric = OBJECTIVES[objective]
     series: dict[str, list[tuple]] = defaultdict(list)
     for e in ranking:
         if isinstance(e.get(cond_key), (int, float)) and e.get(metric) is not None:
@@ -305,7 +307,7 @@ def plot_condition_trend(ranking: list[dict], cond_key: str, geo_keys: list[str]
         pts = sorted(series[label])
         ax.plot(*zip(*pts), "o-", ms=4, lw=1.2, label=label)
     ax.set_xlabel(cond_key)
-    ax.set_ylabel({"ld_max": "max L/D", "cl_max": "max Cl"}[metric])
+    ax.set_ylabel({"ld_max": "max L/D", "cl_max": "max Cl", "force_max": "max force [N/m]"}[metric])
     ax.set_title(f"top {len(best)} geometries by mean {metric}", fontsize=10)
     ax.grid(alpha=0.3)
     ax.legend(fontsize=7)
