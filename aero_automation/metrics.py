@@ -19,9 +19,9 @@ TE_LIMIT = 0.985       # 이보다 뒤(x/c)는 뒷전 면의 영향이라 판정
 MIN_BUBBLE = 0.005     # 이보다 짧은 역류 구간[코드]은 버블로 보지 않는다
 
 ELEMENT_KEYS = ("cp_min", "cp_min_xc", "recovery", "recovery_slope", "sep_xc", "bubble_start", "bubble_end",
-                "bubble_length", "sep_xc_pressure", "yplus_max", "yplus_over", "load_N", "load_share",
+                "bubble_length", "reversed_first", "reversed_count", "sep_xc_pressure", "yplus_max", "yplus_over", "load_N", "load_share",
                 "load_ratio", "drag_p_N", "drag_v_N")
-CASE_KEYS = ("orthogonal_quality", "force_change", "iters", "conv_state", "mass_imbalance", "yplus_over_total",
+CASE_KEYS = ("orthogonal_quality", "force_change", "iters", "conv_state", "cl_amplitude", "snapshot_error", "mass_imbalance", "yplus_over_total",
              "has_ground", "ground_speed_error", "drag_pressure_share", "drag_main_part", "wake_loss_first",
              "wake_loss_last", "wake_growth", "wake_growth_x")
 
@@ -104,6 +104,8 @@ def _element_metrics(line: dict, downforce: bool, yplus_limit: float) -> dict:
     zones = reversed_zones(suction)
     out["sep_xc"] = next((a for a, b in zones if b is None), 1.0)
     bubbles = [(a, b) for a, b in zones if b is not None and abs(b - a) >= MIN_BUBBLE]
+    real = [(a, b) for a, b in zones if b is None or abs(b - a) >= MIN_BUBBLE]
+    out["reversed_count"], out["reversed_first"] = len(real), real[0][0] if real else 1.0
     longest = max(bubbles, key=lambda z: z[1] - z[0], default=None)
     out["bubble_length"] = longest[1] - longest[0] if longest else 0.0
     if longest:
@@ -156,6 +158,9 @@ def case_metrics(data: CaseData, row: dict, geom: Geometry, history=None, mesh_i
     case.update(iters=len(history[0]) if history is not None else 0, conv_state=row.get("conv_state"),
                 force_change=force_change(history), has_ground=geom.info.get("ground_y") is not None,
                 orthogonal_quality=(mesh_info or {}).get("min_orthogonal_quality"))
+    cl = row.get("cl")
+    if isinstance(row.get("conv_cl_amp"), float) and cl:
+        case["cl_amplitude"] = row["conv_cl_amp"] / abs(cl)
     if data.mass.get("inlet"):
         case["mass_imbalance"] = abs(data.mass["Net"] / data.mass["inlet"])
     if data.ground_u is not None:
@@ -184,6 +189,8 @@ def case_metrics(data: CaseData, row: dict, geom: Geometry, history=None, mesh_i
             m["drag_v_N"] = f["vx"] * math.cos(a) + f["vy"] * math.sin(a)
             m["load_N"] = sign * ((f["py"] + f["vy"]) * math.cos(a) - (f["px"] + f["vx"]) * math.sin(a))
         load = sum(m["load_N"] for m in elements.values())
+        if cl:  # 표면·단면 데이터는 마지막 반복의 순간값: 평균 힘과 얼마나 다른지
+            case["snapshot_error"] = abs(load / (q * chord * cl) - 1)
         for m in elements.values():
             if load:
                 m["load_share"] = m["load_N"] / load

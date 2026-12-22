@@ -49,6 +49,7 @@
 ; 베이스 케이스에 그래픽 객체(contour-pressure, contour-velocity)와
 ; 뷰(near, slot)를 저장해 두면 아래 명령으로 자동 저장됩니다.
 /display/set/picture/driver png
+/display/set/picture/use-window-resolution? no
 /display/set/picture/x-resolution 1600
 /display/set/picture/y-resolution 1000
 

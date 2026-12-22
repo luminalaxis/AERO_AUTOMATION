@@ -41,6 +41,13 @@ level = "연장 필요"
 fact = "반복 {iters}회에서 멈췄고 수렴 상태가 {conv_state}"
 
 [[reliability]]
+id = "CONV_04"
+title = "힘 진동"
+when = "conv_state == 'oscillating' and cl_amplitude > 0"
+level = "주의"
+fact = "힘이 수렴하지 않고 진동함 (진폭이 평균 Cl의 {cl_amplitude:.1%}). 표면·단면 그림과 박리 위치는 마지막 반복의 순간값이며, 이때의 힘은 평균과 {snapshot_error:.1%} 다름"
+
+[[reliability]]
 id = "MASS_01"
 title = "질량 보존"
 when = "mass_imbalance > 0.001"
@@ -81,6 +88,17 @@ level = "정보"
 fact = "{element} 흡입면 x/c {bubble_start:.2f}에서 박리 후 {bubble_end:.2f}에서 재부착"
 candidates = ["층류 박리 버블 (천이 모델일 때)", "앞전 흡입 피크 뒤의 국소 박리"]
 check = ["벽면 전단응력", "Cp 곡선의 평탄 구간"]
+provisional = true
+
+[[flow]]
+id = "SEP_04"
+title = "번갈아 나타나는 역류"
+scope = "element"
+when = "reversed_count >= 3"
+level = "주의"
+fact = "{element} 흡입면 x/c {reversed_first:.2f}부터 역류 구간 {reversed_count}개가 번갈아 나타남"
+candidates = ["와류 방출 (비정상 유동)", "정상 해석이 수렴하지 않음"]
+check = ["힘 이력", "벽면 전단응력", "비정상 해석 결과"]
 provisional = true
 
 [[flow]]

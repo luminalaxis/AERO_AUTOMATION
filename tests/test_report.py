@@ -200,6 +200,17 @@ def test_reliability_catches_each_bad_case(tmp_path, geom, rules):
         assert {f.rule for f in check_reliability(m, rules) if f.status == FOUND} == expected
 
 
+def test_oscillation_and_vortex_shedding_are_flagged(tmp_path, geom, rules):
+    data = write_case(tmp_path / "c", geom, flap1={"bubble": (0.5, 0.55)})
+    row = {**ROW, "conv_state": "oscillating", "cl": 2.0, "conv_cl_amp": 0.2}
+    m = case_metrics(data, row, geom, history(), {"min_orthogonal_quality": 0.3})
+    f = {f.rule: f for f in check_reliability(m, rules)}["CONV_04"]
+    assert f.status == FOUND and not f.blocks and "10.0%" in f.text and "순간값" in f.text
+    assert m["case"]["snapshot_error"] == pytest.approx(abs(130 / (Q * CHORD * 2) - 1))
+    m["elements"]["flap1"].update(reversed_count=3, reversed_first=0.55)
+    assert "x/c 0.55부터 역류 구간 3개" in next(f for f in apply_rules(m, rules) if f.key == "SEP_04_flap1").text
+
+
 def test_missing_values_are_never_clear(tmp_path, geom, rules):
     m = metrics_of(tmp_path, geom, hist=history(600), skip=("mass.txt", "surface_main.csv"))
     status = {f.rule: f for f in check_reliability(m, rules)}
@@ -402,3 +413,52 @@ def test_pdf_failure_keeps_html(project, monkeypatch, capsys):
     monkeypatch.setattr("aero_automation.report.find_browser", lambda: None)
     assert main(["-c", str(project), "report", "--only", "g6", "--pdf"]) == 1
     assert "직접 PDF로 인쇄" in capsys.readouterr().out and (_dir(project, "g6") / "report.html").is_file()
+
+
+RESUME_SOLVER = '''
+import sys
+from pathlib import Path
+text = Path("run.jou").read_text(encoding="utf-8")
+assert "read-case-data" in text and Path("../g6.dat.h5").is_file()
+if "FAIL" in Path("../mode.txt").read_text():
+    print("Error: license"); sys.exit(0)
+Path("forces.txt").write_text("new")
+if "/solve/iterate 50" in text:
+    assert text.index("/solve/report-files/edit") < text.index("/solve/iterate 50") < text.index("write-case-data")
+    Path("coef-rfile.out").write_text(\'"r"\\n("Iteration" "cx" "cy")\\n\' + "".join(f"{i} 0.06 -3.0\\n" for i in range(1, 51)))
+    Path("g6.cas.h5").write_text("new"); Path("g6.dat.h5").write_text("new")
+'''
+
+
+def test_extend_and_export_keep_originals_on_failure(project):
+    from aero_automation.resume import resume_case
+    from aero_automation.results import parse_report_file
+    from aero_automation.runner import read_status
+
+    cfg = load_config(project)
+    case = build_cases(cfg)[0]
+    fake = cfg.root / "resume.py"
+    fake.write_text(RESUME_SOLVER, encoding="utf-8")
+    cfg.solver.command = ["${python}", fake.as_posix()]
+    with pytest.raises(ConfigError, match="dat.h5"):
+        resume_case(cfg, case)
+    for name in ("g6.cas.h5", "g6.dat.h5"):
+        (case.dir / name).write_text("old", encoding="utf-8")
+    (case.dir / "run.jou").write_text('/solve/report-files/edit "coef-rfile" file-name "coef-rfile.out" q\n'
+                                      '/solve/iterate 1200\n/file/write-case-data "g6.cas.h5"\n/exit yes\n', encoding="utf-8")
+    before = (case.dir / "coef-rfile.out").read_text(encoding="utf-8")
+    (case.dir / "mode.txt").write_text("FAIL", encoding="utf-8")
+    with pytest.raises(ConfigError, match="license"):
+        resume_case(cfg, case, 50)
+    assert (case.dir / "coef-rfile.out").read_text(encoding="utf-8") == before
+    assert (case.dir / "g6.dat.h5").read_text(encoding="utf-8") == "old"
+
+    (case.dir / "mode.txt").write_text("OK", encoding="utf-8")
+    resume_case(cfg, case)  # 내보내기만
+    assert (case.dir / "forces.txt").read_text(encoding="utf-8") == "new"
+    assert (case.dir / "g6.dat.h5").read_text(encoding="utf-8") == "old"
+    resume_case(cfg, case, 50)
+    _, rows = parse_report_file(case.dir / "coef-rfile.out")
+    assert [r[0] for r in rows] == list(range(1, 1251)) and rows[-1][2] == -3.0
+    assert (case.dir / "g6.dat.h5").read_text(encoding="utf-8") == "new"
+    assert read_status(case)["extended_iterations"] == 50 and not (case.dir / "_resume").exists()

@@ -80,6 +80,7 @@ min_clearance = 2.0          # [mm]
 [results]
 report_files = ["*.out"]
 average_last = 100
+average_last_oscillating = 500  # 진동 케이스는 더 길게 평균
 x_param = "aoa"
 wind_axes = true
 objective = "max_cl"         # 최대 다운포스

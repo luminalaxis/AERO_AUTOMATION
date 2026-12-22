@@ -10,6 +10,10 @@
     python -m aero_automation collect  # 결과 요약 CSV, 순위, 그래프 생성
     python -m aero_automation refine-gap  # 갭 세분화: CFD 1위 갭 주변을 촘촘하게 추가
     python -m aero_automation gui      # 설정 편집·실행 GUI
+    python -m aero_automation base-case   # Fluent 베이스 케이스 자동 생성 (PyFluent 설치 불필요)
+    python -m aero_automation report   # 끝난 케이스의 규칙 기반 해석 보고서 (HTML, PDF)
+    python -m aero_automation extend   # 끝난 케이스를 이어서 더 계산 (보고서가 "연장 필요"일 때)
+    python -m aero_automation export   # 끝난 케이스의 분석 데이터만 다시 내보내기
     python -m aero_automation gci      # 메쉬 독립성 확인 (mesh_level 3단계 → Richardson 외삽, GCI)
 
     python -m aero_automation fetch-airfoils  # UIUC 좌표 파일 내려받기
@@ -296,7 +300,6 @@ def cmd_base_case(args) -> int:
 def cmd_report(args) -> int:
     from .report import analyze, create_report, grade
     from .rules import load_rules
-    from .runner import read_status
 
     cfg, cases = _load(args)
     rules = load_rules(cfg.root / args.rules if args.rules else None)
@@ -324,6 +327,28 @@ def cmd_report(args) -> int:
             print(f"  [경고] {r['pdf_error']}")
     print(f"보고서 {len(done) - failed}개 완료" + (f", 문제 {failed}개" if failed else "")
           + (f", 끝나지 않아 건너뜀 {len(cases) - len(done)}개" if len(cases) > len(done) else ""))
+    return 1 if failed else 0
+
+
+def cmd_resume(args) -> int:
+    from .resume import resume_case
+
+    cfg, cases = _load(args)
+    iterations = getattr(args, "iterations", 0)
+    if args.command == "extend" and iterations < 1:
+        raise ConfigError("--iterations는 1 이상이어야 합니다.")
+    done = [c for c in cases if read_status(c).get("state") == "done"]
+    if not done:
+        raise ConfigError("끝난 케이스가 없습니다.")
+    failed = 0
+    for i, case in enumerate(done, start=1):
+        print(f"[{i}/{len(done)}] {case.name} " + (f"{iterations}회 연장 중..." if iterations else "내보내는 중..."), flush=True)
+        try:
+            resume_case(cfg, case, iterations)
+        except ConfigError as exc:
+            failed += 1
+            print(f"  실패: {exc}", file=sys.stderr)
+    print(f"완료 {len(done) - failed}개, 실패 {failed}개")
     return 1 if failed else 0
 
 
@@ -611,6 +636,9 @@ def main(argv=None) -> int:
     p.add_argument("--baseline", metavar="CASE", help="기준안 케이스 이름 (차이의 유의성과 변화 위치 비교)")
     p.add_argument("--pdf", action="store_true", help="PDF도 만듦 (설치된 Edge 또는 Chrome 사용)")
     p.add_argument("--rules", metavar="FILE", help="규칙 파일 (기본: 패키지의 rules_2d.toml)")
+    p = add("extend", cmd_resume, "끝난 케이스를 저장된 결과에서 이어서 더 계산")
+    p.add_argument("--iterations", type=int, default=1000, help="더 계산할 반복 수 (기본 1000)")
+    add("export", cmd_resume, "끝난 케이스의 분석 데이터만 다시 내보내기 (재계산 없음)")
     p = add("narrow-aoa", cmd_narrow_aoa, "1단계 결과로 나머지 형상의 받음각을 대표 형상 최대 각도 주변만 남김")
     p.add_argument("--keep", type=int, default=5, help="남길 받음각 수 (기본 5: 1° 간격이면 최대 각도 ±2°)")
     p.add_argument("--per", nargs="+", metavar="VAR",

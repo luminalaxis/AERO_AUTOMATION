@@ -12,6 +12,8 @@ import math
 import os
 import shutil
 import subprocess
+import tempfile
+import time
 import tomllib
 from pathlib import Path
 
@@ -29,6 +31,7 @@ from .runner import IS_WINDOWS, PARAMS_NAME, read_status
 
 REPORT_HTML, REPORT_PDF, REVIEW_FILE = "report.html", "report.pdf", "review.toml"
 MAX_HIGHLIGHTS = 5
+PDF_WAIT_SECONDS = 60
 FLUENT_IMAGES = (("img_pressure.png", "압력계수 (Fluent)"), ("img_velocity.png", "속도 (Fluent)"),
                  ("img_slot_velocity.png", "갭 속도 (Fluent)"))
 _REVIEW_TEMPLATE = '''# 담당자가 쓰는 파일입니다. 보고서를 다시 만들어도 바뀌지 않습니다.
@@ -275,10 +278,15 @@ def find_browser() -> str | None:
     return next((p for n in ("msedge", "microsoft-edge", "google-chrome", "chromium") if (p := shutil.which(n))), None)
 
 
+def _pdf_complete(path: Path) -> bool:
+    try:
+        return b"%%EOF" in path.read_bytes()[-64:]
+    except OSError:  # 아직 없거나 쓰는 중
+        return False
+
+
 def write_pdf(html_path: Path, pdf_path: Path) -> str | None:
     """HTML을 PDF로 인쇄한다. 실패하면 이유를 돌려준다 (HTML은 그대로 남음)."""
-    import tempfile
-
     browser = find_browser()
     if browser is None:
         return "Edge나 Chrome을 찾지 못했습니다. report.html을 열어 직접 PDF로 인쇄하세요."
@@ -289,9 +297,13 @@ def write_pdf(html_path: Path, pdf_path: Path) -> str | None:
             subprocess.run([browser, "--headless", "--disable-gpu", "--no-pdf-header-footer", f"--user-data-dir={profile}",
                             f"--print-to-pdf={pdf_path}", html_path.as_uri()], capture_output=True, timeout=90,
                            creationflags=subprocess.CREATE_NO_WINDOW if IS_WINDOWS else 0)
+            # Windows의 Edge는 실행 파일이 바로 끝나고 뒤에서 인쇄하므로, 파일이 완성될 때까지 기다린다
+            deadline = time.monotonic() + PDF_WAIT_SECONDS
+            while time.monotonic() < deadline and not _pdf_complete(pdf_path):
+                time.sleep(0.3)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return f"PDF 인쇄 실패 ({type(exc).__name__}). report.html을 열어 직접 인쇄하세요."
-    return None if pdf_path.is_file() else "PDF가 만들어지지 않았습니다. report.html을 열어 직접 인쇄하세요."
+    return None if _pdf_complete(pdf_path) else "PDF가 만들어지지 않았습니다. report.html을 열어 직접 인쇄하세요."
 
 
 def create_report(cfg: ProjectConfig, case: Case, rules: dict, baseline: dict | None = None, pdf: bool = False) -> dict:
