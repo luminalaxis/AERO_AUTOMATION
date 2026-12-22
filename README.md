@@ -33,6 +33,8 @@ runs/<그룹>/<케이스>/ convergence.png, img_*.png (Fluent 컨투어), transc
 runs_mesh/mesh_study/ 메쉬 독립성 확인 (mesh_study.toml → gci: Richardson 외삽, GCI)
 ```
 
+남은 할 일은 [docs/TODO.md](docs/TODO.md)에 있습니다.
+
 ## 설치
 
 파이썬 3.11 이상.
