@@ -18,7 +18,7 @@ import numpy as np
 
 from .config import ConfigError, safe_name
 from .fluent_msh import Boundary, check_msh, write_msh
-from .geometry import Geometry, build_geometry, geometry_params, n_flaps
+from .geometry import Geometry, build_geometry, geometry_params, n_flaps, signed_distance
 
 ROTATED_WAKE_ANGLES = (-5.0, 0.0, 5.0)  # 날개를 회전하는 방식(rotate_aoa)의 기본 후류 세분화 방향 [deg]
 MESH_FILE = "mesh.msh"
@@ -60,6 +60,7 @@ class MeshSettings:
     ground_height: float = 6.0       # 지면 ~ 위쪽 경계(symmetry) 높이 [c]
     ground_far_size: float = 0.5     # inlet/outlet/top 근처 셀 크기 [c]
     min_quality: float = 0.05     # 허용 최소 셀 품질 (0~1, 삼각형 SICN / 사각형 SJ)
+    min_orthogonal_quality: float = 0.1  # 허용 최소 직교 품질 (Fluent 정의). 재메싱 3회 뒤에도 미달이면 해석하지 않음
     refine: float = 1.0           # 메쉬 전체 세분화 비율 (메쉬 독립성 확인용). 1.5면 모든 셀 크기·첫 셀 높이 ÷1.5,
                                   # 표면 셀 수 ×1.5, 경계층 성장률^(1/1.5). 슬롯·지면 통로·뒷전 세분화도 같은 비율
     timeout: float = 300.0        # 형상 하나의 메쉬 생성 제한 시간 [s]. 넘으면 그 형상만 실패 처리 (0 = 제한 없음)
@@ -91,7 +92,9 @@ class MeshSettings:
         return self.growth_rate ** (1 / self.refine)
 
 
-_NOT_IN_FINGERPRINT = ("timeout",)          # 메쉬 결과에 영향 없는 항목
+# 메쉬를 다시 만들 이유가 안 되는 항목 (직교 품질 기준은 is_current가 기록된 품질과 직접 비교한다)
+_NOT_IN_FINGERPRINT = ("timeout", "min_orthogonal_quality")
+ATTEMPT_BL_FACTORS = (1.0, 0.6, 0.35, 0.8)  # 최초 1회 + 재메싱 3회의 경계층 두께 비율
 _ADDED_DEFAULTS = {                         # 나중에 추가된 항목과 그 기본값
     "farfield_split": False, "farfield_shape": "circle",
     "box_upstream": 20.0, "box_downstream": 40.0, "box_height": 20.0, "box_far_size": 2.0,
@@ -129,9 +132,12 @@ class MeshJob:
         if not (self.mesh_file.is_file() and info.is_file()):
             return False
         try:
-            return json.loads(info.read_text(encoding="utf-8")).get("fingerprint") == self.fingerprint()
+            data = json.loads(info.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             return False
+        # 기준 미달 메쉬와 직교 품질 기록이 없는 예전 메쉬는 다시 만든다
+        return (data.get("fingerprint") == self.fingerprint()
+                and data.get("min_orthogonal_quality", -1.0) >= self.settings.min_orthogonal_quality)
 
 
 def _fmt(v) -> str:
@@ -548,6 +554,11 @@ def generate_mesh(job: MeshJob, root: Path, plots: bool = True, worker: MeshWork
     return info
 
 
+def _nearest_element(geom: Geometry, x: float, y: float) -> str:
+    p = np.array([[x, y]])
+    return min(geom.elements, key=lambda el: abs(signed_distance(p, el.xy)[0])).name
+
+
 def _generate(job: MeshJob, root: Path, plots: bool) -> dict:
     import gmsh
 
@@ -562,7 +573,7 @@ def _generate(job: MeshJob, root: Path, plots: bool) -> dict:
         max_bl = min(max_bl, s.gap_bl_fraction * (lowest - geom.info["ground_y"]))
 
     errors = []
-    for attempt, factor in enumerate((1.0, 0.6, 0.35), start=1):
+    for attempt, factor in enumerate(ATTEMPT_BL_FACTORS, start=1):
         bl_thickness = max_bl * factor
         gmsh.initialize(interruptible=False)
         try:
@@ -579,15 +590,22 @@ def _generate(job: MeshJob, root: Path, plots: bool) -> dict:
         if q_min < s.min_quality:
             errors.append(f"시도 {attempt}: 최소 셀 품질 {q_min:.3f} < {s.min_quality}")
             continue
+        nodes = nodes * s.chord
+        stats = write_msh(job.mesh_file, nodes, cells, boundaries)
+        check = check_msh(job.mesh_file)
+        if check["bad_cells"] or check["open_cells"]:
+            raise ConfigError(f"Fluent 메쉬 검증 실패 ({job.name}): {check}")
+        for cell in check["worst_cells"]:
+            cell["near"] = _nearest_element(geom, cell["x"] / s.chord, cell["y"] / s.chord)
+        if check["min_orthogonal_quality"] < s.min_orthogonal_quality:
+            errors.append(f"시도 {attempt}: 최소 직교 품질 {check['min_orthogonal_quality']:.3f} < "
+                          f"{s.min_orthogonal_quality:g}, 불량 셀 " + ", ".join(
+                              f"({c['x']:.5f}, {c['y']:.5f}) m {c['near']} 근처 {c['oq']:.3f}"
+                              for c in check["worst_cells"] if c["oq"] < s.min_orthogonal_quality))
+            continue
         break
     else:
         raise ConfigError(f"메쉬 생성 실패 ({job.name}): " + " / ".join(errors))
-
-    nodes = nodes * s.chord
-    stats = write_msh(job.mesh_file, nodes, cells, boundaries)
-    check = check_msh(job.mesh_file)
-    if check["bad_cells"] or check["open_cells"]:
-        raise ConfigError(f"Fluent 메쉬 검증 실패 ({job.name}): {check}")
 
     h1 = s.first_cell_height()
     info = {
@@ -603,6 +621,7 @@ def _generate(job: MeshJob, root: Path, plots: bool) -> dict:
         "min_quality": q_min,
         "min_orthogonal_quality": check["min_orthogonal_quality"],  # Fluent Mesh > Quality 와 같은 정의
         "cells_oq_below_0.1": check["cells_oq_below_0.1"],
+        "worst_cells": check["worst_cells"],
         "attempts": attempt,
         **stats,
     }

@@ -178,8 +178,19 @@ def check_msh(path: Path) -> dict:
         "open_cells": int((count < 3).sum()),
         "min_orthogonal_quality": float(oq.min()),
         "cells_oq_below_0.1": int((oq < 0.1).sum()),
+        "worst_cells": _worst_cells(nodes, faces, oq),
         "names": data["names"],
     }
+
+
+def _worst_cells(nodes: np.ndarray, faces: list, oq: np.ndarray, n: int = 5) -> list[dict]:
+    """직교 품질이 가장 낮은 셀 n개의 위치(셀을 이루는 면의 중점 평균)와 품질. 낮은 순."""
+    out = []
+    for cell in np.argsort(oq, kind="stable")[:n]:
+        mids = [0.5 * (nodes[f[0] - 1] + nodes[f[1] - 1]) for f in faces if cell + 1 in (f[2], f[3])]
+        x, y = np.mean(mids, axis=0)
+        out.append({"x": float(x), "y": float(y), "oq": float(oq[cell])})
+    return out
 
 
 def orthogonal_quality(nodes: np.ndarray, faces: list, n_cells: int) -> np.ndarray:

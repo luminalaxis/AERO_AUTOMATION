@@ -161,8 +161,8 @@ def make_flap_project(tmp_path, gaps="[0.015, 0.02, 0.03]"):
 
         [mesh]   # 테스트용 거친 메쉬
         reynolds = 1e5
-        surface_cells = 60
-        flap_surface_cells = 40
+        surface_cells = 100
+        flap_surface_cells = 70
         farfield_radius = 10
         farfield_size = 1.0
         near_size = 0.03
@@ -216,10 +216,82 @@ def test_flap_pipeline_end_to_end(tmp_path, capsys):
 
 def test_mesh_failure_marks_cases_failed(tmp_path):
     cfg_path = make_flap_project(tmp_path, gaps="[0.02]")
-    text = cfg_path.read_text().replace("flap1_overlap = 0.01", "flap1_overlap = -0.2")
-    cfg_path.write_text(text)
+    text = cfg_path.read_text(encoding="utf-8").replace("flap1_overlap = 0.01", "flap1_overlap = -0.2")
+    cfg_path.write_text(text, encoding="utf-8")
     assert main(["-c", str(cfg_path), "run"]) == 1
     cfg = load_config(cfg_path)
     status = json.loads((build_cases(cfg)[0].dir / "status.json").read_text(encoding="utf-8"))
     assert status["state"] == "failed" and "메쉬 실패" in status["message"]
     assert "gap" in status["message"]  # 실제 실패 사유가 남아야 함
+
+
+def _oq_project(tmp_path, monkeypatch, qualities):
+    """직교 품질만 정해진 순서로 바꿔 돌려주는 check_msh로 재메싱 흐름을 확인한다 (작업 프로세스 없이)."""
+    from aero_automation import meshing
+
+    path = make_flap_project(tmp_path, gaps="[0.02]")
+    path.write_text(path.read_text(encoding="utf-8").replace("aoa = [0, 5, 10]", "aoa = [0]")
+                    + "timeout = 0\nmin_quality = 0\n", encoding="utf-8")
+    cfg = load_config(path)
+    case = build_cases(cfg)[0]
+    real, used = meshing.check_msh, []
+
+    def fake(msh):
+        q = qualities[len(used)]
+        used.append(q)
+        worst = [{"x": 1.0, "y": -0.02, "oq": q}, {"x": 0.5, "y": 0.0, "oq": 0.5}]
+        return {**real(msh), "min_orthogonal_quality": q, "worst_cells": worst}
+
+    monkeypatch.setattr(meshing, "check_msh", fake)
+    return cfg, case, used
+
+
+def test_oq_below_limit_retries_three_times(tmp_path, monkeypatch):
+    from aero_automation.meshing import generate_mesh
+
+    cfg, case, used = _oq_project(tmp_path, monkeypatch, [0.05, 0.0999, 0.02, 0.1])
+    info = generate_mesh(case.mesh, cfg.root, plots=False)
+    assert len(used) == 4 and info["attempts"] == 4  # 최초 1회 + 재메싱 3회, 0.1은 통과
+    assert case.mesh.is_current()
+
+
+def test_oq_failure_lists_cells_and_blocks_solver(tmp_path, monkeypatch):
+    from aero_automation.config import ConfigError
+    from aero_automation.meshing import generate_mesh
+    from aero_automation.runner import run_case
+
+    cfg, case, used = _oq_project(tmp_path, monkeypatch, [0.05, 0.05, 0.05, 0.05])
+    with pytest.raises(ConfigError, match="직교 품질 0.050 < 0.1") as err:
+        generate_mesh(case.mesh, cfg.root, plots=False)
+    assert len(used) == 4
+    text = str(err.value)
+    assert "(1.00000, -0.02000) m" in text and "근처 0.050" in text
+    assert "0.500" not in text  # 기준을 넘는 셀은 불량 셀로 나열하지 않음
+    assert not case.mesh.mesh_file.exists()
+    r = run_case(cfg, case)
+    assert r.state == "failed" and "직교 품질" in r.message
+    assert not (case.dir / "run.jou").exists() and not (case.dir / "solver.log").exists()
+
+
+def test_existing_low_oq_mesh_is_not_current(tmp_path, monkeypatch):
+    from aero_automation.meshing import generate_mesh
+
+    cfg, case, _ = _oq_project(tmp_path, monkeypatch, [0.3])
+    generate_mesh(case.mesh, cfg.root, plots=False)
+    path = case.mesh.dir / "mesh_info.json"
+    info = json.loads(path.read_text(encoding="utf-8"))
+    for value, current in ((0.3, True), (0.059, False), (None, False)):
+        info["min_orthogonal_quality"] = value
+        if value is None:
+            del info["min_orthogonal_quality"]
+        path.write_text(json.dumps(info), encoding="utf-8")
+        assert case.mesh.is_current() is current
+
+
+def test_worst_cells_location(tmp_path):
+    nodes = np.array([[0, 0], [1, 0], [1, 1], [0, 1], [2.9, 0.2], [2.9, 1.2]], float)
+    write_msh(tmp_path / "w.msh", nodes, [(0, 1, 2, 3), (1, 4, 5, 2)],
+              [Boundary("wall", "wall", [(0, 1), (1, 4), (4, 5), (5, 2), (2, 3), (3, 0)])])
+    worst = check_msh(tmp_path / "w.msh")["worst_cells"]
+    assert len(worst) == 2 and worst[0]["oq"] <= worst[1]["oq"]
+    assert sorted(round(c["x"], 2) for c in worst) == [0.5, 1.95]
