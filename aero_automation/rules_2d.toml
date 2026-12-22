@@ -1,0 +1,138 @@
+# 2D 해석 자동 판정 규칙 (aero-auto report). 임계값은 여기서만 바꿉니다.
+#
+# [[reliability]] 신뢰성. level이 "실패" 또는 "연장 필요"인 규칙이 걸리면 유동 분석과 비교를 막습니다.
+# [[flow]]        유동 현상. scope = "element"면 요소(main, flap1, ...)마다 한 번씩 판정합니다.
+#   when        참이면 걸림. 쓸 수 있는 변수: metrics.py의 CASE_KEYS, 요소 규칙은 ELEMENT_KEYS도
+#   applies     (선택) 거짓이면 "해당 없음"
+#   fact        걸렸을 때 문장. candidates = 의심 원인(후보), check = 확인할 그림
+#   missing     (선택) 값이 없어 판정하지 못할 때의 설명
+#   provisional true면 근거 자료로 조정하기 전의 임시 임계값 (보고서에 "임시값"으로 표시)
+
+[limits]
+yplus_max = 2.0          # 벽면 y+가 이 값을 넘는 면적을 셈 (메쉬 목표는 1)
+
+[[reliability]]
+id = "MESH_01"
+title = "메쉬 품질"
+when = "orthogonal_quality < 0.1"
+level = "실패"
+fact = "최소 직교 품질 {orthogonal_quality:.3f} (기준 0.1 이상)"
+
+[[reliability]]
+id = "CONV_01"
+title = "발산"
+when = "conv_state == 'diverged'"
+level = "실패"
+fact = "해석이 발산함"
+
+[[reliability]]
+id = "CONV_02"
+title = "힘 변화"
+when = "force_change > 0.01"
+level = "연장 필요"
+fact = "최근 500회 평균이 직전 500회보다 {force_change:.2%} 변함 (기준 1%)"
+missing = "이력 부족: 반복 {iters}회 (1,000회 필요). 수렴 상태는 {conv_state}"
+
+[[reliability]]
+id = "CONV_03"
+title = "짧은 이력의 수렴"
+when = "iters < 1000 and conv_state != 'converged'"
+level = "연장 필요"
+fact = "반복 {iters}회에서 멈췄고 수렴 상태가 {conv_state}"
+
+[[reliability]]
+id = "MASS_01"
+title = "질량 보존"
+when = "mass_imbalance > 0.001"
+level = "실패"
+fact = "질량 불균형이 유입량의 {mass_imbalance:.3%} (기준 0.1%)"
+
+[[reliability]]
+id = "YPLUS_01"
+title = "y+"
+when = "yplus_over_total > 0.10"
+level = "주의"
+fact = "y+가 목표를 넘는 표면이 {yplus_over_total:.0%} (기준 10%). 위치는 y+ 그림 참고"
+
+[[reliability]]
+id = "BC_01"
+title = "지면 속도"
+applies = "has_ground"
+when = "ground_speed_error > 0.01"
+level = "실패"
+fact = "지면 속도가 유입 속도와 {ground_speed_error:.1%} 다름"
+
+[[flow]]
+id = "SEP_01"
+title = "흡입면 박리"
+scope = "element"
+when = "sep_xc < 0.90"
+level = "주의"
+fact = "{element} 흡입면 x/c {sep_xc:.2f}에서 박리가 시작돼 뒷전까지 재부착하지 않음"
+candidates = ["받음각 과다", "갭 부적절", "역압력구배 과다"]
+check = ["Cp 곡선", "벽면 전단응력", "갭 속도 단면"]
+
+[[flow]]
+id = "SEP_02"
+title = "재부착 버블"
+scope = "element"
+when = "bubble_length > 0.01"
+level = "정보"
+fact = "{element} 흡입면 x/c {bubble_start:.2f}에서 박리 후 {bubble_end:.2f}에서 재부착"
+candidates = ["층류 박리 버블 (천이 모델일 때)", "앞전 흡입 피크 뒤의 국소 박리"]
+check = ["벽면 전단응력", "Cp 곡선의 평탄 구간"]
+provisional = true
+
+[[flow]]
+id = "SEP_03"
+title = "압력면 박리"
+scope = "element"
+when = "sep_xc_pressure < 0.90"
+level = "주의"
+fact = "{element} 압력면 x/c {sep_xc_pressure:.2f}부터 뒷전까지 역류"
+candidates = ["앞 요소 후류 유입", "캠버가 큰 압력면의 오목부"]
+check = ["벽면 전단응력", "속도 분포"]
+provisional = true
+
+[[flow]]
+id = "PEAK_01"
+title = "흡입 피크 과다"
+scope = "element"
+when = "recovery > 0.85 and cp_min_xc < 0.15"
+level = "주의"
+fact = "{element} 최소 Cp {cp_min:.2f} (x/c {cp_min_xc:.2f}) 이후 압력 회복률 {recovery:.2f}, 평균 기울기 {recovery_slope:.1f}"
+candidates = ["받음각 과다", "앞전 반경 부족", "앞 요소의 하중 분담 부족"]
+check = ["Cp 곡선", "박리 시작 위치"]
+provisional = true
+
+[[flow]]
+id = "LOAD_01"
+title = "플랩 과부하"
+scope = "element"
+applies = "element != 'main'"
+when = "load_ratio > 1.2"
+level = "주의"
+fact = "{element}가 전체 다운포스(양력)의 {load_share:.0%}를 담당 (코드 비율 대비 {load_ratio:.2f}배)"
+candidates = ["플랩 각도 과다", "메인의 하중 부족"]
+check = ["요소별 힘", "Cp 곡선"]
+provisional = true
+
+[[flow]]
+id = "DRAG_01"
+title = "항력 원인"
+when = "drag_pressure_share > 0.8"
+level = "정보"
+fact = "항력의 {drag_pressure_share:.0%}가 압력항력이고 {drag_main_part}의 비중이 가장 큼"
+candidates = ["박리 또는 두꺼운 후류", "플랩 투영 면적"]
+check = ["요소별 압력·마찰항력", "후류 전압"]
+provisional = true
+
+[[flow]]
+id = "WAKE_01"
+title = "후류 손실 급증"
+when = "wake_growth > 1.3"
+level = "주의"
+fact = "후류 전압 손실이 x = {wake_growth_x:.3f} m 단면에서 앞 단면의 {wake_growth:.2f}배로 늘어남"
+candidates = ["박리 후류의 혼합", "후류 메쉬가 성김"]
+check = ["후류 전압 단면", "후류 메쉬"]
+provisional = true

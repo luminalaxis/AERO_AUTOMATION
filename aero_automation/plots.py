@@ -345,3 +345,93 @@ def plot_edge_case(curve: list[dict], case: dict, model: str, path: Path, title:
     axes[0].legend(fontsize=7, loc="best")
     fig.suptitle(title, fontsize=9)
     return _save(fig, path)
+
+
+def plot_report(result: dict, out_dir: Path, yplus_limit: float) -> dict[str, Path]:
+    """보고서 그림 (report.analyze 결과 사용). 데이터가 없는 그림은 만들지 않는다."""
+    figures: dict[str, Path] = {}
+    lines, geom, chord = result["metrics"]["lines"], result["geom"], float(result["row"]["chord"])
+    if lines:
+        from .metrics import branches
+        fig, axes = plt.subplots(2, len(lines), figsize=(4.6 * len(lines), 6), squeeze=False)
+        for col, (name, ln) in zip(axes.T, lines.items()):
+            for side, b in branches(ln, bool(result["row"].get("downforce"))).items():
+                col[0].plot(b["xc"], b["cp"], lw=1.2, label=side)
+                col[1].plot(b["xc"], b["tau"], lw=1.2, label=side)
+            sep = result["metrics"]["elements"][name]["sep_xc"]
+            if sep is not None and sep < 1:
+                for ax in col:
+                    ax.axvline(sep, color="tab:red", ls="--", lw=1, label=f"separation {sep:.2f}")
+            tau = np.abs(np.concatenate([b["tau"][b["xc"] > 0.05] for b in branches(ln, bool(result["row"].get("downforce"))).values()]))
+            if len(tau) and tau.max() > 0:
+                col[1].set_ylim(-0.6 * tau.max(), 1.2 * tau.max())  # 앞전의 큰 값 때문에 뒤쪽이 눌리지 않게
+            col[0].invert_yaxis()
+            col[0].set_title(name)
+            col[1].axhline(0, color="k", lw=0.8)
+            col[1].set_xlabel("x/c (element chord)")
+        axes[0, 0].set_ylabel("Cp")
+        axes[1, 0].set_ylabel("wall shear toward TE [Pa]")
+        for ax in axes.ravel():
+            ax.grid(alpha=0.3)
+            ax.legend(fontsize=7)
+        figures["surface"] = _save(fig, out_dir / "surface.png")
+
+        fig, ax = plt.subplots(figsize=(9, 3))
+        for name, ln in lines.items():
+            ax.plot(ln["x"], ln["yplus"], ".", ms=3, label=name)
+        ax.axhline(yplus_limit, color="tab:red", ls="--", lw=1, label=f"limit {yplus_limit:g}")
+        ax.set_xlabel("x [m]")
+        ax.set_ylabel("y+")
+        ax.grid(alpha=0.3)
+        ax.legend(fontsize=7)
+        figures["yplus"] = _save(fig, out_dir / "yplus.png")
+
+    sections = result["data"].sections
+    if sections:
+        fig, (left, right) = plt.subplots(1, 2, figsize=(10, 4))
+        for name, s in sorted(sections.items()):
+            if name.startswith("wake-"):
+                order = np.argsort(s["y"])
+                left.plot(s["p_total"][order], s["y"][order], lw=1.2, label=f"{name} (x={s['x'][0]:.3f} m)")
+            else:
+                d = np.hypot(s["x"] - s["x"][0], s["y"] - s["y"][0])
+                far = np.hypot(s["x"] - s["x"][int(d.argmax())], s["y"] - s["y"][int(d.argmax())])
+                order = np.argsort(far)
+                right.plot(far[order] * 1000, np.hypot(s["u"], s["v"])[order], ".-", lw=1, ms=3, label=name)
+        left.set_xlabel("total pressure [Pa]")
+        left.set_ylabel("y [m]")
+        right.set_xlabel("distance across gap [mm]")
+        right.set_ylabel("speed [m/s]")
+        for ax in (left, right):
+            ax.grid(alpha=0.3)
+            if ax.lines:
+                ax.legend(fontsize=7)
+        figures["sections"] = _save(fig, out_dir / "sections.png")
+
+    if result["history"] is not None:
+        fig, axes = plt.subplots(2, 1, figsize=(9, 4), sharex=True)
+        for ax, values, label in zip(axes, result["history"], ("Cl", "Cd")):
+            ax.plot(np.arange(1, len(values) + 1), values, lw=1)
+            tail = values[len(values) // 2:]
+            pad = max(2 * np.ptp(tail), 0.02 * abs(np.mean(tail)), 1e-6)
+            if np.isfinite(pad):
+                ax.set_ylim(np.mean(tail) - pad, np.mean(tail) + pad)
+            ax.set_ylabel(label)
+            ax.grid(alpha=0.3)
+        axes[-1].set_xlabel("iteration")
+        figures["history"] = _save(fig, out_dir / "history.png")
+
+    worst = (result["mesh_info"] or {}).get("worst_cells")
+    if worst:
+        fig, ax = plt.subplots(figsize=(9, 3))
+        for el in geom.elements:
+            ax.fill(el.xy[:, 0] * chord, el.xy[:, 1] * chord, color="0.8")
+        for i, c in enumerate(worst, start=1):
+            ax.plot(c["x"], c["y"], "x", color="tab:red")
+            ax.annotate(f"{i}: {c['oq']:.2f}", (c["x"], c["y"]), textcoords="offset points", xytext=(4, 4), fontsize=8)
+        ax.set_aspect("equal", adjustable="datalim")
+        ax.set_xlabel("x [m]")
+        ax.set_ylabel("y [m]")
+        ax.grid(alpha=0.3)
+        figures["cells"] = _save(fig, out_dir / "cells.png")
+    return figures

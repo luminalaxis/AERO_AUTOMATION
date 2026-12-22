@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -15,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
+from .casedata import EXPORT_FILES, EXPORT_JOURNAL, export_journal
 from .cases import Case
 from .config import ConfigError, ProjectConfig
 from .template import render
@@ -26,7 +28,7 @@ LOG_NAME = "solver.log"
 # 나오지 않아서, 오류·발산·잔차는 이 파일에서 읽는다.
 TRANSCRIPT_NAME = "transcript.txt"
 # 다시 실행할 때 지우는 이전 결과 (Fluent가 덮어쓰기 확인을 물으면 배치 저널이 꼬이거나 멈춘다)
-STALE_OUTPUTS = ("*.png", TRANSCRIPT_NAME, "*.cas.h5", "*.dat.h5", "*.cas.gz", "*.dat.gz")
+STALE_OUTPUTS = ("*.png", TRANSCRIPT_NAME, "*.cas.h5", "*.dat.h5", "*.cas.gz", "*.dat.gz", *EXPORT_FILES)
 MESH_WORKERS_DEFAULT_MAX = 8  # mesh -j 를 주지 않았을 때 동시에 만들 메쉬 수의 상한 (메모리 고려)
 STATUS_NAME = "status.json"
 PARAMS_NAME = "case.json"
@@ -183,11 +185,38 @@ def prepare_case(cfg: ProjectConfig, case: Case, template_text: str | None = Non
     journal_path = case.dir / JOURNAL_NAME
     journal_path.write_text(journal, encoding="utf-8")
     (case.dir / PARAMS_NAME).write_text(
-        json.dumps({"name": case.name, "group": case.group, "params": case.params},
-                   ensure_ascii=False, indent=2),
+        json.dumps({"name": case.name, "group": case.group, "params": case.params,
+                    "base_case_sha1": _base_case_hash(cfg, case)}, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
+    if EXPORT_JOURNAL in template_text and case.mesh is not None:
+        write_export_journal(cfg, case)
     return journal_path
+
+
+def write_export_journal(cfg: ProjectConfig, case: Case) -> Path:
+    from .geometry import build_geometry
+
+    path = case.dir / EXPORT_JOURNAL
+    geom = build_geometry(case.mesh.geometry_params, cfg.root)
+    path.write_text(export_journal(geom, case.mesh.settings.chord), encoding="utf-8")
+    return path
+
+
+_HASHES: dict[tuple, str] = {}
+
+
+def _base_case_hash(cfg: ProjectConfig, case: Case) -> str | None:
+    """이 케이스를 푼 베이스 케이스 파일의 해시 (보고서에서 물리 설정이 같은지 비교). 없으면 None."""
+    path = cfg.root / str(case.params.get("base_case") or "")
+    if not path.is_file():
+        return None
+    stat = path.stat()
+    key = (str(path), stat.st_mtime_ns, stat.st_size)
+    if key not in _HASHES:
+        with path.open("rb") as f:
+            _HASHES[key] = hashlib.file_digest(f, "sha1").hexdigest()[:12]
+    return _HASHES[key]
 
 
 def read_status(case: Case) -> dict:

@@ -16,6 +16,7 @@ graphics = true
 timeout_minutes = 60
 
 [constants]
+turbulence_model = "transition-sst"   # 베이스 케이스 난류 모델 (transition-sst 또는 kw-sst)
 downforce = true
 iterations = 2000
 total_length = 600           # [mm] 전체 가로 길이

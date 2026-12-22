@@ -31,7 +31,8 @@ timeout_minutes = 30
 
 [constants]
 base_case = "base_airfoil.cas.h5"   # docs/FLUENT_BASE_CASE_AIRFOIL.md 참고 (경계 main, inlet, top, bottom, outlet)
-turbulence_model = "kw-sst"         # 기록용 (실제 모델은 베이스 케이스 설정). Transition SST 비교 시 바꿔서 기록
+turbulence_model = "kw-sst"         # 베이스 케이스 난류 모델. Transition SST 비교 시 transition-sst
+turbulence_intensity = 0.1             # [%] inlet 난류 강도 (base-case가 사용)
 chord = 0.3                         # 코드 [m]: 메쉬 스케일과 Re→유속 환산에만 쓰임 (계수는 Re만의 함수)
 iterations = 3000
 

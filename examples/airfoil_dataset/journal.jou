@@ -15,6 +15,8 @@
 ; 오류·발산 메시지, 마지막 잔차, 수렴 메시지를 읽습니다. (주석에 오류 검사 문구를 쓰면 transcript에
 ;  주석이 찍힐 때 오류로 잡히므로, 저널 주석에는 그 영어 문구를 쓰지 마세요)
 /file/start-transcript "transcript.txt"
+; 저널 명령이 틀리면 멈춰서 기다리지 않고 바로 끝냅니다 (덮어쓰기 확인 안 함, 오류 시 종료, 질문 숨김)
+/file/set-batch-options no yes yes no
 
 /file/read-case "${project_dir}/${base_case}"
 
@@ -41,6 +43,9 @@
 ; 결과 파일은 케이스당 수십 MB라 3,360개 전부 저장하면 디스크가 부족합니다.
 ; 경계 사례 분석용으로 필요한 케이스만 아래 줄의 주석(;)을 풀고 --only 로 다시 돌리세요.
 ; /file/write-case-data "result.cas.h5"
+
+; 보고서(aero-auto report)용 표면·단면·힘 데이터 내보내기 (케이스마다 자동 생성되는 파일)
+/file/read-journal "export.jou"
 
 /file/stop-transcript
 /exit yes

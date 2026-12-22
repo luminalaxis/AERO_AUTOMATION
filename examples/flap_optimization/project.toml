@@ -20,6 +20,7 @@ graphics = true              # Fluent 컨투어 이미지 저장 (Windows: -hidd
 timeout_minutes = 60
 
 [constants]                  # 모든 케이스 공통 (세트/스윕 값이 우선)
+turbulence_model = "transition-sst"   # 베이스 케이스 난류 모델 (transition-sst 또는 kw-sst)
 downforce = true             # 뒤집힌 날개: 형상을 위아래로 뒤집고, 양의 aoa = 다운포스 증가 방향
                              # 결과의 cl 은 다운포스 계수(아래 방향 +), 힘은 downforce_N_per_m
 ground_ref = "lowest"        # 지상고 기준: "lowest" = 날개 최하단~지면, "main_le" = 메인 앞전~지면

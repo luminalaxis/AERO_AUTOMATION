@@ -284,6 +284,49 @@ def cmd_check(args) -> int:
     return 1 if any(it.level in (ERROR, TODO) for it in items) else 0
 
 
+def cmd_base_case(args) -> int:
+    from .base_case import base_targets, create_base_case
+
+    cfg, cases = _load(args)
+    for target, case in base_targets(cfg, cases).items():
+        create_base_case(cfg, case, target, args.force)
+    return 0
+
+
+def cmd_report(args) -> int:
+    from .report import analyze, create_report, grade
+    from .rules import load_rules
+    from .runner import read_status
+
+    cfg, cases = _load(args)
+    rules = load_rules(cfg.root / args.rules if args.rules else None)
+    baseline = None
+    if args.baseline:
+        # 기준 케이스는 --only 밖에 있어도 되므로 전체 케이스에서 찾는다
+        base = next((c for c in build_cases(cfg) if c.name == args.baseline), None)
+        if base is None:
+            raise ConfigError(f"기준 케이스를 찾을 수 없습니다: {args.baseline}")
+        baseline = analyze(cfg, base, rules)
+    done = [c for c in cases if read_status(c).get("state") == "done"]
+    if not done:
+        raise ConfigError("끝난 케이스가 없습니다. 먼저 run 하세요.")
+    failed = 0
+    for case in done:
+        try:
+            r = create_report(cfg, case, rules, baseline, args.pdf)
+        except ConfigError as exc:
+            failed += 1
+            print(f"{case.name}: 보고서 실패 - {exc}", file=sys.stderr)
+            continue
+        print(f"{case.name}: 신뢰성 {grade(r['result'])} -> {r['pdf'] or r['html']}")
+        if r["pdf_error"]:
+            failed += 1
+            print(f"  [경고] {r['pdf_error']}")
+    print(f"보고서 {len(done) - failed}개 완료" + (f", 문제 {failed}개" if failed else "")
+          + (f", 끝나지 않아 건너뜀 {len(cases) - len(done)}개" if len(cases) > len(done) else ""))
+    return 1 if failed else 0
+
+
 def cmd_status(args) -> int:
     cfg, cases = _load(args)
     statuses = {c.name: read_status(c) for c in cases}
@@ -547,6 +590,8 @@ def main(argv=None) -> int:
     p.add_argument("-j", "--jobs", type=int, help="동시에 만들 메쉬 수 (기본: CPU 코어 수, 최대 8. 메쉬당 메모리 약 300 MB)")
     p = add("check", cmd_check, "Fluent 실행 전 점검 (베이스 케이스, 메쉬, 저널, 경로, 디스크·시간 추정)")
     p.add_argument("-j", "--jobs", type=int, help="시간 추정에 쓸 동시 실행 수 (기본: [project] max_parallel)")
+    p = add("base-case", cmd_base_case, "Fluent 베이스 케이스 자동 생성 (PyFluent 설치 불필요)")
+    p.add_argument("--force", action="store_true", help="이미 있는 베이스 케이스도 다시 만듦")
     p = add("run", cmd_run, "배치 실행 (필요한 메쉬 자동 생성)")
     p.add_argument("--force", action="store_true", help="완료된 케이스도 다시 실행")
     p.add_argument("-j", "--jobs", type=int, help="동시 실행 케이스 수 (라이선스 수 고려)")
@@ -562,6 +607,10 @@ def main(argv=None) -> int:
     p.add_argument("-j", "--jobs", type=int, help="남은 시간 추정에 쓸 동시 실행 수 (기본: [project] max_parallel)")
     p = add("collect", cmd_collect, "결과 요약 CSV, 형상 순위, 그래프 생성")
     p.add_argument("--no-plots", action="store_true", help="그래프 없이 CSV만 (케이스가 수천 개일 때 빠름)")
+    p = add("report", cmd_report, "끝난 케이스의 규칙 기반 해석 보고서 (HTML, PDF)")
+    p.add_argument("--baseline", metavar="CASE", help="기준안 케이스 이름 (차이의 유의성과 변화 위치 비교)")
+    p.add_argument("--pdf", action="store_true", help="PDF도 만듦 (설치된 Edge 또는 Chrome 사용)")
+    p.add_argument("--rules", metavar="FILE", help="규칙 파일 (기본: 패키지의 rules_2d.toml)")
     p = add("narrow-aoa", cmd_narrow_aoa, "1단계 결과로 나머지 형상의 받음각을 대표 형상 최대 각도 주변만 남김")
     p.add_argument("--keep", type=int, default=5, help="남길 받음각 수 (기본 5: 1° 간격이면 최대 각도 ±2°)")
     p.add_argument("--per", nargs="+", metavar="VAR",

@@ -14,6 +14,8 @@
 ; 오류·발산 메시지, 마지막 잔차, 수렴 메시지를 읽습니다. (주석에 오류 검사 문구를 쓰면 transcript에
 ;  주석이 찍힐 때 오류로 잡히므로, 저널 주석에는 그 영어 문구를 쓰지 마세요)
 /file/start-transcript "transcript.txt"
+; 저널 명령이 틀리면 멈춰서 기다리지 않고 바로 끝냅니다 (덮어쓰기 확인 안 함, 오류 시 종료, 질문 숨김)
+/file/set-batch-options no yes yes no
 
 ; 2단/3단은 경계 구성이 달라 베이스 케이스를 따로 둔다 (project.toml 세트별 base_case)
 /file/read-case "${project_dir}/${base_case}"
@@ -39,6 +41,9 @@
 
 ; 결과 파일: <케이스 이름>.cas.h5 + <케이스 이름>.dat.h5 (케이스 폴더 밖으로 복사해도 구분됨)
 /file/write-case-data "${case_name}.cas.h5"
+
+; 보고서(aero-auto report)용 표면·단면·힘 데이터 내보내기 (케이스마다 자동 생성되는 파일)
+/file/read-journal "export.jou"
 
 ; ---------------- 이미지 저장 (project.toml [solver] graphics = true 필요)
 ; 베이스 케이스에 그래픽 객체(contour-pressure, contour-velocity)와

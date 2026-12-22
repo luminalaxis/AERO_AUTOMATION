@@ -20,5 +20,8 @@ aero-auto = "aero_automation.cli:main"
 [tool.setuptools]
 packages = ["aero_automation"]
 
+[tool.setuptools.package-data]
+aero_automation = ["*.toml"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

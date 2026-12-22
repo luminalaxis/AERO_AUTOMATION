@@ -26,6 +26,7 @@ graphics = true
 timeout_minutes = 120          # 조밀 메쉬는 셀이 약 2.2배라 오래 걸림
 
 [constants]
+turbulence_model = "transition-sst"
 downforce = true
 ground_ref = "lowest"
 iterations = 3000              # 조밀 메쉬는 수렴이 느려서 본 배치(2000)보다 길게
