@@ -81,12 +81,13 @@ def test_orthogonal_quality_matches_fluent_definition(tmp_path):
     write_msh(tmp_path / "sq.msh", nodes, [(0, 1, 4, 3), (1, 2, 5, 4)], [Boundary("wall", "wall", edges)])
     check = check_msh(tmp_path / "sq.msh")
     assert check["min_orthogonal_quality"] == pytest.approx(1.0)
-    # 직각이등변삼각형 하나: 빗변은 1, 두 변은 cos = (1/3)/|(1/6, 1/3)| = 2/√5
+    # 직각이등변삼각형 하나: 면 기준 최솟값은 2/√5 = 0.894지만
+    # 1 − 등체적 왜도 = 0.5 / (3√3/4 · 0.5) = 0.770이 더 작다
     tri = np.array([[0, 0], [1, 0], [0, 1]], float)
     write_msh(tmp_path / "tri.msh", tri, [(0, 1, 2)], [Boundary("wall", "wall", [(0, 1), (1, 2), (2, 0)])])
     data = read_msh(tmp_path / "tri.msh")
     oq = orthogonal_quality(data["nodes"], data["faces"], 1)
-    assert oq[0] == pytest.approx(2 / 5**0.5)
+    assert oq[0] == pytest.approx(4 / 27**0.5)
     # 심하게 찌그러진 사각형은 낮게 나온다
     skew = np.array([[0, 0], [1, 0], [1.9, 0.2], [0.9, 0.2]], float)
     write_msh(tmp_path / "sk.msh", skew, [(0, 1, 2, 3)], [Boundary("wall", "wall", [(0, 1), (1, 2), (2, 3), (3, 0)])])
@@ -161,8 +162,8 @@ def make_flap_project(tmp_path, gaps="[0.015, 0.02, 0.03]"):
 
         [mesh]   # 테스트용 거친 메쉬
         reynolds = 1e5
-        surface_cells = 100
-        flap_surface_cells = 70
+        surface_cells = 60
+        flap_surface_cells = 40
         farfield_radius = 10
         farfield_size = 1.0
         near_size = 0.03
@@ -295,3 +296,31 @@ def test_worst_cells_location(tmp_path):
     worst = check_msh(tmp_path / "w.msh")["worst_cells"]
     assert len(worst) == 2 and worst[0]["oq"] <= worst[1]["oq"]
     assert sorted(round(c["x"], 2) for c in worst) == [0.5, 1.95]
+
+
+def test_triangle_quality_includes_equivolume_skew(tmp_path):
+    # 정삼각형은 1, 납작한 이등변삼각형은 Fluent처럼 1 − 등체적 왜도가 최솟값
+    for h, expected in ((3**0.5 / 2, 1.0), (0.1, None)):
+        nodes = np.array([[0, 0], [1, 0], [0.5, h]], float)
+        write_msh(tmp_path / "t.msh", nodes, [(0, 1, 2)], [Boundary("wall", "wall", [(0, 1), (1, 2), (2, 0)])])
+        if expected is None:
+            side = (0.25 + h * h) ** 0.5
+            radius = side * side / (4 * 0.5 * h)
+            expected = 0.5 * h / (0.75 * 3**0.5 * radius**2)
+        assert check_msh(tmp_path / "t.msh")["min_orthogonal_quality"] == pytest.approx(expected)
+
+
+def test_repair_fixes_sliver_without_moving_fixed_nodes():
+    from aero_automation.mesh_repair import repair_triangles, triangle_quality
+
+    # 가운데 절점(4)이 아래 변에 거의 붙어 납작한 삼각형이 생긴 사각형
+    nodes = np.array([[0, 0], [1, 0], [1, 1], [0, 1], [0.5, 0.01]], float)
+    cells = [(0, 1, 4), (1, 2, 4), (2, 3, 4), (3, 0, 4)]
+    new, tris, n = repair_triangles(nodes, cells, fixed={0, 1, 2, 3})
+    assert n and np.array_equal(new[:4], nodes[:4])
+    assert min(triangle_quality(*new[list(c)]) for c in tris) > 0.3
+    area = sum(0.5 * np.linalg.det(np.c_[new[list(c)], np.ones(3)]) for c in tris)
+    assert area == pytest.approx(1.0)
+    # 좋은 메쉬는 그대로
+    same, _, n = repair_triangles(np.array([[0, 0], [1, 0], [0.5, 0.8]], float), [(0, 1, 2)], fixed=set())
+    assert n == 0 and same[2].tolist() == [0.5, 0.8]

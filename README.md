@@ -538,7 +538,7 @@ CFD가 끝난 뒤 `collect`는 `plots/screening_vs_cfd_cl.png`, `screening_vs_cf
 
 **동시 생성과 재현성:** `aero-auto mesh`는 CPU 코어 수만큼(기본 최대 8개, 작업 프로세스당 메모리 약 300 MB) 메쉬를 동시에 만듭니다(`-j`로 지정). 예제(4코어)에서 순차 대비 약 3.4배 빠릅니다. 형상마다 새 작업 프로세스에서 시간 제한을 두고 만들기 때문에 한 형상이 멈추거나 실패해도 나머지는 계속 만듭니다. 새 프로세스를 쓰는 이유는 재현성입니다. gmsh는 한 프로세스 안에서 앞서 만든 메쉬에 따라 같은 설정이어도 셀이 조금씩 달라지지만(예제 형상에서 73,452 → 73,454 → 73,406), 새 프로세스의 첫 메쉬는 항상 같습니다. 그래서 만드는 순서, 동시 개수, 팀원 분담(`--part`)과 관계없이 같은 메쉬가 나옵니다.
 
-**품질:** `mesh_info.json`에 gmsh 품질(`min_quality`)과 함께 **Fluent와 같은 정의의 직교 품질**(`min_orthogonal_quality`, `Mesh > Quality`의 Minimum Orthogonal Quality)과 0.1 미만 셀 수를 기록합니다. 품질이 가장 낮은 셀 5개의 위치는 `worst_cells`에 남습니다. **0.1 미만이면 솔버를 실행하지 않습니다**(`min_orthogonal_quality`). `check`는 전체 메쉬의 최솟값을 보여주고 0.1 미만이면 오류로 표시합니다.
+**품질:** `mesh_info.json`에 gmsh 품질(`min_quality`)과 함께 **Fluent와 같은 정의의 직교 품질**(`min_orthogonal_quality`, `Mesh > Quality`의 Minimum Orthogonal Quality)과 0.1 미만 셀 수를 기록합니다. 직교 품질은 삼각형의 등체적 왜도까지 포함해 Fluent 2026 R1의 값·셀 위치와 일치합니다. 경계층 바깥에 남는 납작한 삼각형은 만든 뒤 그 주변 절점 몇 개만 고치고(`mesh_repair.py`, 벽면과 경계층은 그대로), 품질이 가장 낮은 셀 5개의 위치는 `worst_cells`에 남습니다. **0.1 미만이면 솔버를 실행하지 않습니다**(`min_orthogonal_quality`). `check`는 전체 메쉬의 최솟값을 보여주고 0.1 미만이면 오류로 표시합니다.
 
 ### 메쉬 독립성 확인 (`mesh_level`, `refine`, `gci`)
 

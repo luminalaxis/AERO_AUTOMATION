@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -197,7 +198,8 @@ def orthogonal_quality(nodes: np.ndarray, faces: list, n_cells: int) -> np.ndarr
     """셀별 직교 품질 (Fluent Mesh > Quality의 Orthogonal Quality와 같은 정의, 0~1, 1이 최고).
 
     셀의 면마다 바깥 방향 면 벡터 A와 (셀 중심 → 면 중심) f, (셀 중심 → 이웃 셀 중심) c 사이의
-    cos 값 A·f/(|A||f|), A·c/(|A||c|) 중 가장 작은 값. Fluent는 0.01 미만이면 오류, 0.1 미만은 주의를 권한다.
+    cos 값 A·f/(|A||f|), A·c/(|A||c|) 중 가장 작은 값. 삼각형은 여기에 1 − 등체적 왜도(셀 면적 / 같은 외접원의
+    정삼각형 면적)까지 포함한 최솟값이다 (Fluent 2026 R1의 값·셀 위치와 일치하는 것을 확인).
     """
     f = np.asarray([fc[:4] for fc in faces], dtype=np.int64)
     n0, n1, c0, c1 = f[:, 0] - 1, f[:, 1] - 1, f[:, 2], f[:, 3]
@@ -227,4 +229,15 @@ def orthogonal_quality(nodes: np.ndarray, faces: list, n_cells: int) -> np.ndarr
     cc = cos(a0[inner], cen[c1[inner]] - cen[c0[inner]])
     np.minimum.at(oq, c0[inner], cc)
     np.minimum.at(oq, c1[inner], cc)
+    # 삼각형: 면적 / 같은 외접원(반지름 R = abc/4A)의 정삼각형 면적(3√3/4·R²)
+    length = np.linalg.norm(d, axis=1)
+    edges = np.zeros(n_cells + 1, int)
+    product = np.ones(n_cells + 1)
+    for cell in (c0, c1):
+        np.add.at(edges, cell, 1)
+        np.multiply.at(product, cell, length)
+    tri = edges == 3
+    tri[0] = False
+    radius = product[tri] / (4 * area[tri])
+    oq[tri] = np.minimum(oq[tri], area[tri] / (0.75 * math.sqrt(3) * radius**2))
     return np.clip(oq[1:], 0.0, 1.0)

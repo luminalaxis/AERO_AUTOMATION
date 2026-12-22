@@ -19,11 +19,13 @@ import numpy as np
 from .config import ConfigError, safe_name
 from .fluent_msh import Boundary, check_msh, write_msh
 from .geometry import Geometry, build_geometry, geometry_params, n_flaps, signed_distance
+from .mesh_repair import repair_triangles
 
 ROTATED_WAKE_ANGLES = (-5.0, 0.0, 5.0)  # 날개를 회전하는 방식(rotate_aoa)의 기본 후류 세분화 방향 [deg]
 MESH_FILE = "mesh.msh"
 INFO_FILE = "mesh_info.json"
 ERROR_FILE = "mesh_error.txt"
+OQ_VERSION = 2  # 2 = 삼각형 등체적 왜도 포함 + 불량 삼각형 국소 수정. 버전 1 메쉬는 Fluent보다 품질을 높게 봤으므로 다시 만든다
 
 
 @dataclass
@@ -135,8 +137,8 @@ class MeshJob:
             data = json.loads(info.read_text(encoding="utf-8"))
         except json.JSONDecodeError:
             return False
-        # 기준 미달 메쉬와 직교 품질 기록이 없는 예전 메쉬는 다시 만든다
-        return (data.get("fingerprint") == self.fingerprint()
+        # 기준 미달 메쉬와 직교 품질 기록이 없거나 예전 계산식인 메쉬는 다시 만든다
+        return (data.get("fingerprint") == self.fingerprint() and data.get("oq_version") == OQ_VERSION
                 and data.get("min_orthogonal_quality", -1.0) >= self.settings.min_orthogonal_quality)
 
 
@@ -380,17 +382,14 @@ def _extract(walls: dict, outer: dict) -> tuple[np.ndarray, list, list[Boundary]
     cells, q_min = [], 1.0
     etypes, etags, enodes = gmsh.model.mesh.getElements(2)
     for et, tags, nodes in zip(etypes, etags, enodes):
-        # 삼각형: 형상 품질(SICN), 사각형: 뒤틀림(scaled Jacobian).
-        # 경계층 사각형은 종횡비가 커서 SICN이 낮게 나오는 게 정상이므로 SJ로 평가한다.
-        if et == 2:
-            nn, metric = 3, "minSICN"
-        elif et == 3:
-            nn, metric = 4, "minSJ"
-        else:
+        # 사각형: 뒤틀림(scaled Jacobian). 경계층 사각형은 종횡비가 커서 SICN이 낮게 나오는 게 정상이다.
+        # 삼각형은 국소 수정(repair_triangles) 뒤에 SICN으로 평가한다 (_triangle_sicn).
+        if et not in (2, 3):
             raise ConfigError(f"지원하지 않는 2D 요소 타입: {et}")
-        nodes = nodes.reshape(-1, nn)
+        nodes = nodes.reshape(-1, 3 if et == 2 else 4)
         cells += [tuple(index[int(n)] for n in row) for row in nodes]
-        q_min = min(q_min, float(np.min(gmsh.model.mesh.getElementQualities(tags, metric))))
+        if et == 3:
+            q_min = min(q_min, float(np.min(gmsh.model.mesh.getElementQualities(tags, "minSJ"))))
 
     used = sorted({n for c in cells for n in c})
     remap = {old: new for new, old in enumerate(used)}
@@ -407,6 +406,17 @@ def _extract(walls: dict, outer: dict) -> tuple[np.ndarray, list, list[Boundary]
                 edges.append((remap[index[int(row[0])]], remap[index[int(row[1])]]))
         boundaries.append(Boundary(name, bc, edges))
     return nodes_xy, cells, boundaries, q_min
+
+
+def _triangle_sicn(nodes: np.ndarray, cells: list) -> float:
+    """삼각형 최소 SICN (gmsh minSICN과 같은 값: 4√3·면적 / 변 길이 제곱합)."""
+    tri = np.array([c for c in cells if len(c) == 3], int).reshape(-1, 3)
+    if not len(tri):
+        return 1.0
+    a, b, c = (nodes[tri[:, k]] for k in range(3))
+    u, v = b - a, c - a
+    area = 0.5 * np.abs(u[:, 0] * v[:, 1] - u[:, 1] * v[:, 0])
+    return float((4 * math.sqrt(3) * area / ((u**2).sum(1) + (v**2).sum(1) + ((c - b) ** 2).sum(1))).min())
 
 
 def _worker_main(conn, func, args) -> None:
@@ -582,6 +592,9 @@ def _generate(job: MeshJob, root: Path, plots: bool) -> dict:
             walls, outer = _build_gmsh_model(geom, s, bl_thickness)
             gmsh.model.mesh.generate(2)
             nodes, cells, boundaries, q_min = _extract(walls, outer)
+            fixed = {n for b in boundaries for edge in b.edges for n in edge}
+            nodes, cells, _ = repair_triangles(nodes, cells, fixed)
+            q_min = min(q_min, _triangle_sicn(nodes, cells))
         except Exception as exc:  # gmsh 내부 오류
             errors.append(f"시도 {attempt}: {exc}")
             continue
@@ -621,6 +634,7 @@ def _generate(job: MeshJob, root: Path, plots: bool) -> dict:
         "min_quality": q_min,
         "min_orthogonal_quality": check["min_orthogonal_quality"],  # Fluent Mesh > Quality 와 같은 정의
         "cells_oq_below_0.1": check["cells_oq_below_0.1"],
+        "oq_version": OQ_VERSION,
         "worst_cells": check["worst_cells"],
         "attempts": attempt,
         **stats,
