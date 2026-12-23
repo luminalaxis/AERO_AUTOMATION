@@ -54,6 +54,7 @@ with open("../summary.csv", "a", encoding="utf-8") as f:
     f.write(",".join(map(str, row)) + "\\n")
 exit()
 '''
+_YPLUS = '(("yplus-max", "surface-facetmax"), ("yplus-avg", "surface-areaavg"))'
 _HEADER = "variant,copies,cells,iterations,seconds,seconds_per_shape,gpu_memory_used,cx,cy,cx_diff_percent_vs_2d,cy_diff_percent_vs_2d\n"
 
 _BAT = r'''@echo off
@@ -74,6 +75,9 @@ def pilot_script(settings: dict, mesh: str) -> str:
     """베이스 케이스와 같은 설정 뒤에 풀이와 비교를 붙인다 (그래픽·저장 부분은 뺌)."""
     setup, found, _ = base_script(settings | {"mesh": mesh}).partition("    g = s.results.graphics\n")
     assert found
+    for text, new in ((_YPLUS, "()"), (', "yplus-max", "yplus-avg"', "")):  # GPU 솔버에는 y-plus 필드가 없다
+        assert text in setup
+        setup = setup.replace(text, new)
     before, model, after = setup.partition("    setup.models.viscous.model = ")
     return (before + _CHECK + model + after).replace(
         "import json, traceback", "import json, subprocess, time, traceback") + _SOLVE

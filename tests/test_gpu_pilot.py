@@ -78,4 +78,5 @@ def test_script_stops_before_solving_when_mesh_check_fails():
     settings = gpu_pilot.base_settings(["main", "inlet", "outlet"], {"velocity": 20, "chord": 0.3, "turbulence_model": "kw-sst"})
     script = gpu_pilot.pilot_script(settings, "../mesh_x1.msh.gz")
     compile(script, "run.py", "exec")
+    assert "yplus" not in script  # GPU 솔버에 없는 필드
     assert script.index("mesh.check()") < script.index("Mesh check failed") < script.index("hybrid_initialize")
