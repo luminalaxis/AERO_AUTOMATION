@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -68,6 +69,30 @@ class ResultsConfig:
     # 메인 코드가 형상마다 다르면 Cl은 짧은 코드가 유리하므로 max_force를 쓴다
     objective: str = "max_ld"
     split_by: list[str] = field(default_factory=list)  # 조건별로 나눠 순위/그래프/선별 (예: ["speed_kmh"])
+    # 제한 조건: 넘는 케이스(받음각)는 최적값 후보에서 뺀다. max_cda_per_m = cd × chord [m] 상한 (속도와 무관, 변수 chord 필요)
+    max_cda_per_m: float | None = None
+    min_ld: float | None = None
+
+    @property
+    def has_limits(self) -> bool:
+        return self.max_cda_per_m is not None or self.min_ld is not None
+
+    def limit_ratio(self, cd, ld, chord) -> float:
+        """1 = 제한 만족, 1 미만 = 벗어난 정도 (제한값 대비 비율, 값이 없거나 비정상이면 0)."""
+        def finite(v):
+            return isinstance(v, (int, float)) and math.isfinite(v)
+
+        ratio = 1.0
+        if self.max_cda_per_m is not None:
+            if not finite(chord):
+                raise ConfigError("[results] max_cda_per_m에는 케이스 변수 chord [m]가 필요합니다 ([derived] 참고).")
+            if not finite(cd):
+                return 0.0
+            if cd * chord > self.max_cda_per_m:
+                ratio = self.max_cda_per_m / (cd * chord)
+        if self.min_ld is not None:
+            ratio = min(ratio, max(ld, 0.0) / self.min_ld if finite(ld) else 0.0)
+        return ratio
 
 
 OBJECTIVES = {"max_ld": "ld_max", "max_cl": "cl_max", "max_force": "force_max"}  # 기준 → 순위표의 열
@@ -93,6 +118,8 @@ class ProjectConfig:
     results: ResultsConfig
     convergence: dict | None = None  # [convergence] 수렴 판정 기준 (convergence.py)
     ml: dict | None = None           # [ml] 데이터셋 분할·학습 설정 (dataset.py, learn.py)
+    refine: dict | None = None       # [refine] 지역 탐색 설정
+    verify: dict | None = None       # [verify] 상위 형상 검증 설정
 
     @property
     def root(self) -> Path:
@@ -124,6 +151,11 @@ def load_config(path: str | Path) -> ProjectConfig:
     results = ResultsConfig(**data.get("results", {}))
     if results.objective not in OBJECTIVES:
         raise ConfigError(f"[results] objective는 {', '.join(OBJECTIVES)} 중 하나여야 합니다: {results.objective!r}")
+
+    for key in ("max_cda_per_m", "min_ld"):
+        v = getattr(results, key)
+        if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or not 0 < v < math.inf):
+            raise ConfigError(f"[results] {key}는 0보다 큰 숫자여야 합니다: {v!r}")
 
     cases_csv = cases.get("csv")
     sweep = cases.get("sweep", {})
@@ -162,4 +194,6 @@ def load_config(path: str | Path) -> ProjectConfig:
         results=results,
         convergence=data.get("convergence"),
         ml=data.get("ml"),
+        refine=data.get("refine"),
+        verify=data.get("verify"),
     )

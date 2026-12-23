@@ -20,7 +20,7 @@ turbulence_model = "kw-sst"  # 형상 비교 기본값: 수렴이 안정적. tra
                              # 세트나 스윕에 turbulence_model을 쓰면 케이스마다 다르게 적용되고, 베이스 케이스도
                              # 모델별 파일을 씀 (순위는 모델별로 따로). 최종 후보는 transition-sst로 한 번 더 확인
 downforce = true
-iterations = 2000
+iterations = 1000            # k-ω SST 확인 케이스는 모두 200회 안에 힘이 0.1% 이내로 안정
 total_length = 600           # [mm] 전체 가로 길이
 main_airfoil = "airfoils/e423.dat"
 flap1_airfoil = "airfoils/e423.dat"
@@ -38,7 +38,7 @@ speed_kmh = [60, 100]
 
 [[cases.set]]
 label = "3el"
-name = "3el_f{flap1_chord}d{flap1_deflection}g{flap1_gap}_f{flap2_chord}d{flap2_deflection}g{flap2_gap}_v{speed_kmh}_a{aoa}"
+name = "3el_{main_airfoil}_{flap1_airfoil}c{flap1_chord}d{flap1_deflection}g{flap1_gap}o{flap1_overlap}_{flap2_airfoil}c{flap2_chord}d{flap2_deflection}g{flap2_gap}o{flap2_overlap}_v{speed_kmh}_a{aoa}_{turbulence_model}"
 
 [cases.set.constants]
 base_case = "base_3el_free_{turbulence_model}.cas.h5"  # 경계 main, flap1, flap2, inlet, outlet, top, bottom
@@ -87,3 +87,37 @@ x_param = "aoa"
 wind_axes = true
 objective = "max_force"      # 최대 다운포스 [N/m]. 메인 코드가 형상마다 달라 Cl로 비교하면 짧은 메인이 유리해짐
 split_by = ["speed_kmh"]
+
+# ---------------------------------------------------------------- 1위 형상 주변 국소 탐색
+[refine]
+rounds = 6                   # 최대 반복 수
+aoa_span = 1                 # 지금 최적 받음각 앞뒤로 몇 칸씩 풀지
+
+[refine.steps]               # 변수 = [첫 간격, 최소 간격]. 메인 코드는 전체 길이에서 계산되므로 넣지 않는다
+flap1_chord = [20, 5]
+flap1_deflection = [5, 1.25]
+flap1_gap = [2, 0.5]
+flap1_overlap = [2, 0.5]
+flap2_chord = [20, 5]
+flap2_deflection = [5, 1.25]
+flap2_gap = [2, 0.5]
+flap2_overlap = [2, 0.5]
+
+[refine.bounds]              # 변수 = [최소, 최대]
+flap1_chord = [80, 220]
+flap1_deflection = [5, 40]
+flap1_gap = [3, 16]
+flap1_overlap = [-5, 15]
+flap2_chord = [60, 180]
+flap2_deflection = [20, 60]
+flap2_gap = [3, 16]
+flap2_overlap = [-5, 15]
+
+# ---------------------------------------------------------------- 상위 형상 최종 확인
+[verify]
+top = 3
+aoa_span = 1
+
+[verify.sweep]               # 상위 형상마다 모든 조합을 푼다
+turbulence_model = ["kw-sst", "transition-sst"]
+speed_kmh = [60, 100]

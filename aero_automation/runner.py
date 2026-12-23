@@ -210,7 +210,7 @@ def write_export_journal(cfg: ProjectConfig, case: Case, folder: Path, extruded:
 
     path = folder / EXPORT_JOURNAL
     geom = build_geometry(case.mesh.geometry_params, cfg.root)
-    path.write_text(export_journal(geom, case.mesh.settings.chord, extruded), encoding="utf-8")
+    path.write_text(export_journal(geom, case.mesh.settings.chord, extruded, cfg.solver.graphics), encoding="utf-8")
     return path
 
 

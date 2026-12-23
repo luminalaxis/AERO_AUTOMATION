@@ -24,6 +24,8 @@ class Case:
 
 def _coerce(value: str):
     value = value.strip()
+    if value in ("True", "False"):
+        return value == "True"
     if len(value) > 1 and value[0] == "0" and value.isdigit():
         return value  # "0012" 같은 NACA 코드는 문자열 그대로
     for conv in (int, float):
@@ -92,12 +94,17 @@ def _expand(cfg: ProjectConfig):
                                                   _sweep_rows(s.get("sweep", {}))):
             params = {**cfg.constants, **row, **common, **s.get("constants", {}), **extra, **own}
             yield _free_stream(params), s.get("name", cfg.case_name), s.get("group", cfg.group)
-    # refine-gap 이 추가한 케이스 (갭만 촘촘하게 바꾼 것)
+    # refine-gap 과 optimize 의 지역 탐색이 추가한 케이스
     path = cfg.output_dir / GAP_REFINE_FILE
     if path.is_file():
         by_label = {s.get("label"): s for s in sets}
         for params in json.loads(path.read_text(encoding="utf-8"))["cases"]:
             s = by_label.get(params.get("case_set"), sets[0])
+            # 베이스 케이스는 저장된 이름 대신 패턴에서 다시 만든다 (이 PC의 --device에 맞는 파일을 쓰도록)
+            own = {**cfg.constants, **s.get("constants", {})}
+            free = "ground_clearance" in params and params["ground_clearance"] in (None, "")
+            if base := (own.get("base_case_free") if free else None) or own.get("base_case"):
+                params = {**params, "base_case": base}
             yield dict(params), s.get("name", cfg.case_name), s.get("group", cfg.group)
 
 

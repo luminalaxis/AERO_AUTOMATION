@@ -188,18 +188,34 @@ def _force(row: dict) -> float | None:
     return row.get("downforce_N_per_m", row.get("lift_N_per_m"))
 
 
+def within_limits(cfg: ProjectConfig, row: dict) -> bool:
+    """[results] max_cda_per_m, min_ld 제한을 만족하는지 (제한이 없으면 항상 True)."""
+    return cfg.results.limit_ratio(row.get("cd"), row.get("l/d"), row.get("chord")) >= 1
+
+
+def case_score(cfg: ProjectConfig, row: dict) -> float | None:
+    """[results] objective 값. 결과 없음·발산·제한 초과면 None. 모든 최적화 단계가 이 값으로 비교한다."""
+    if not has_result(row) or not within_limits(cfg, row):
+        return None
+    value = {"max_ld": row.get("l/d"), "max_cl": row["cl"], "max_force": _force(row)}[cfg.results.objective]
+    return value if isinstance(value, float) and math.isfinite(value) else None
+
+
 def rank_geometries(rows: list[dict], keys: list[str], x_param: str, objective: str,
-                    split_by: list[str] = ()) -> list[dict]:
+                    split_by: list[str] = (), allowed=None) -> list[dict]:
     """형상별 최대 Cl/L/D. split_by가 있으면 그 조건(예: 속도)마다 따로 순위를 매긴다.
-    발산 판정(conv_state = diverged) 케이스는 쓰지 않는다."""
+    발산 판정(conv_state = diverged) 케이스는 쓰지 않는다.
+    allowed(row) → bool 을 주면 만족하는 케이스 안에서만 최적값을 고르고, 하나도 없는 형상은 feasible=False로 맨 뒤에 둔다."""
     groups: dict[tuple, list[dict]] = {}
     for r in rows:
         if has_result(r):
             groups.setdefault(tuple(r.get(k) for k in keys), []).append(r)
     ranking = []
-    for values, rs in groups.items():
+    for values, done in groups.items():
+        inside = [r for r in done if allowed(r)] if allowed else done
+        rs = inside or done
         best_cl = max(rs, key=lambda r: r["cl"])
-        entry = {**dict(zip(keys, values)), "n_aoa": len(rs),
+        entry = {**dict(zip(keys, values)), "n_aoa": len(done),
                  "cl_max": best_cl["cl"], f"{x_param}@cl_max": best_cl.get(x_param)}
         with_ld = [r for r in rs if isinstance(r.get("l/d"), float) and math.isfinite(r["l/d"])]
         if with_ld:
@@ -214,9 +230,11 @@ def rank_geometries(rows: list[dict], keys: list[str], x_param: str, objective: 
         entry["conv_state"] = best.get("conv_state") if best else None  # 1위가 진동 케이스의 평균값인지 보이게
         if "geometry" in rs[0]:
             entry["geometry"] = rs[0]["geometry"]
+        if allowed:
+            entry["feasible"] = bool(inside)
         ranking.append(entry)
     sort_key = OBJECTIVES[objective]
-    ranking.sort(key=lambda e: (tuple(e.get(k) for k in split_by), -e.get(sort_key, float("-inf"))))
+    ranking.sort(key=lambda e: (tuple(e.get(k) for k in split_by), not e.get("feasible", True), -e.get(sort_key, float("-inf"))))
     counter: dict[tuple, int] = {}
     for e in ranking:
         cond = tuple(e.get(k) for k in split_by)
@@ -237,13 +255,18 @@ def collect(cfg: ProjectConfig, cases: list[Case], plots: bool = True) -> dict:
     if len({r.get("turbulence_model") for r in rows}) > 1 and "turbulence_model" not in split_by:
         split_by.append("turbulence_model")  # 같은 형상도 모델에 따라 Cd가 20% 넘게 달라 한 순위로 섞지 않는다
     keys = [k for k in keys if k not in split_by] + split_by
-    ranking = rank_geometries(rows, keys, cfg.results.x_param, cfg.results.objective, split_by)
+    ranking = rank_geometries(rows, keys, cfg.results.x_param, cfg.results.objective, split_by,
+                              (lambda r: within_limits(cfg, r)) if cfg.results.has_limits else None)
+    feasible = [e for e in ranking if e.get("feasible", True)]
     if ranking:
         result["ranking"] = _write_csv(out_dir / "ranking.csv", ranking)
-        result["top"] = [e for e in ranking if e["rank"] <= 3] if split_by else ranking[:5]
+        result["top"] = [e for e in feasible if e["rank"] <= 3] if split_by else feasible[:5]
     from .screening import check_spot, load_selection
     selection = load_selection(cfg)
     result["warnings"] = check_spot(selection, ranking) if selection else []
+    if n_over := len(ranking) - len(feasible):
+        result["warnings"].append(f"제한 조건([results] max_cda_per_m, min_ld)을 만족하는 받음각이 없는 형상 {n_over}/{len(ranking)}개는 "
+                                  "ranking.csv 맨 뒤에 feasible=False로 두었습니다.")
     n_diverged = sum(1 for r in rows if r.get("state") == "done" and r.get("conv_state") == DIVERGED)
     if n_diverged:
         result["warnings"].append(f"발산 판정(conv_state = diverged) 케이스 {n_diverged}개는 순위와 그래프에서 뺐습니다 "
@@ -276,7 +299,7 @@ def collect(cfg: ProjectConfig, cases: list[Case], plots: bool = True) -> dict:
                 result["plots"] += plot_summary(sub, out_dir / "plots" / label, cfg.results.x_param, geo_keys, cl_label)
             if len(split_by) == 1 and ranking:
                 from .plots import plot_condition_trend
-                path = plot_condition_trend(ranking, split_by[0], geo_keys, cfg.results.objective,
+                path = plot_condition_trend(feasible, split_by[0], geo_keys, cfg.results.objective,
                                             out_dir / "plots" / f"by_{split_by[0]}.png")
                 if path:
                     result["plots"].append(path)

@@ -110,3 +110,12 @@ def test_ground_cases_and_screening(tmp_path):
     r = screen(cfg, cases, log=lambda *_: None)
     assert len(r["geometries"]) == 4  # 받음각은 형상 단위에서 빠짐
     assert {g["ground_clearance"] for g in r["geometries"]} == {30, 60}
+
+
+def test_high_wing_mesh_stays_small(tmp_path):
+    # 지상고가 1코드 이상이면 날개-지면 통로 세분화가 영역을 채우면 안 된다 (2코드에서 200만 셀이 됐던 문제)
+    settings = dict(chord=0.375, reynolds=5e5, surface_cells=60, flap_surface_cells=40,
+                    near_size=0.03, wake_size=0.05, wake_length=1.0, ground_downstream=4, ground_height=4)
+    low = generate_mesh(make_job({**TWO, "ground_clearance": 30, "aoa": 4}, settings, tmp_path / "low"), Path("."))
+    high = generate_mesh(make_job({**TWO, "ground_clearance": 750, "aoa": 4}, settings, tmp_path / "high"), Path("."))
+    assert high["cells"] < 1.5 * low["cells"]

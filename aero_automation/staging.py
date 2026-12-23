@@ -19,8 +19,6 @@ from .cases import Case
 from .config import ConfigError, ProjectConfig
 from .screening import SCREEN_DIR, SELECTION_FILE, load_selection
 
-DIVERGED = "diverged"
-
 
 def _read_csv(path: Path) -> list[dict]:
     if not path.is_file():
@@ -84,14 +82,14 @@ def stage1_cases(cfg: ProjectConfig, cases: list[Case], per: list[str] | None = 
 
 
 def _metric(cfg: ProjectConfig) -> str:
-    # max_force도 cl로 비교: 받음각끼리, 갭끼리만 비교하고 그 안에서는 메인 코드와 속도가 같아 순서가 같다
-    return "l/d" if cfg.results.objective == "max_ld" else "cl"
+    """출력용 이름. 비교 값은 results.case_score."""
+    return {"max_ld": "l/d", "max_cl": "cl", "max_force": "force [N/m]"}[cfg.results.objective]
 
 
 def narrow_aoa(cfg: ProjectConfig, cases: list[Case], keep: int = 5, per: list[str] | None = None,
                dry_run: bool = False) -> dict:
     """1단계 결과로 나머지 형상의 받음각을 대표 형상 최대 각도 주변 keep개로 줄인다 (selection.json 갱신)."""
-    from .results import summarize_case
+    from .results import case_score, has_result, summarize_case
     from .runner import read_status
 
     if keep < 1:
@@ -106,21 +104,24 @@ def narrow_aoa(cfg: ProjectConfig, cases: list[Case], keep: int = 5, per: list[s
         rep = reps[key]
         label = " / ".join(key[1:]) + f" / {key[0]}"
         rows = [summarize_case(cfg, c) for c in geoms[rep]]
-        good = [r for r in rows if r.get("state") == "done" and isinstance(r.get(metric), float)
-                and r.get("conv_state") != DIVERGED and isinstance(r.get(x), (int, float))]
+        good = [r for r in rows if has_result(r) and isinstance(r.get(x), (int, float))]
         aoas = sorted({float(c.params[x]) for cs in geoms.values() for c in cs})
         entry = {"group": label, "representative": rep, "n_done": len(good), "n_aoa": len(aoas)}
         if len(good) < min(3, len(aoas)):
             entry["status"] = "데이터 부족 (대표 형상의 1단계 결과가 3개 미만)"
             report.append(entry)
             continue
-        best = max(good, key=lambda r: r[metric])
-        peak = float(best[x])
+        scored = [(s, float(r[x])) for r in good if (s := case_score(cfg, r)) is not None]
+        if not scored:
+            entry["status"] = "제한 조건을 만족하는 받음각이 없음 (줄이지 않음)"
+            report.append(entry)
+            continue
+        value, peak = max(scored, key=lambda t: t[0])
         i = aoas.index(peak)
         n = min(keep, len(aoas))
         start = min(max(i - (n - 1) // 2, 0), len(aoas) - n)  # 최대 각도를 가운데로, 범위 끝에서는 안쪽으로 밀기
         window = aoas[start:start + n]
-        entry.update(peak=peak, peak_value=best[metric], window=window,
+        entry.update(peak=peak, peak_value=value, window=window,
                      edge=peak in (aoas[0], aoas[-1]))
         cut = 0
         for geometry, cs in geoms.items():
@@ -174,7 +175,7 @@ def refine_gap(cfg: ProjectConfig, cases: list[Case], step: float = 1.0, dry_run
     결과는 runs/gap_refine.json 에 쌓이고 build_cases 가 읽어 케이스 목록에 넣는다 (selection.json 에도 추가).
     """
     from .cases import GAP_REFINE_FILE
-    from .results import summarize_case
+    from .results import case_score, has_result, summarize_case
 
     if step <= 0:
         raise ConfigError("--step 은 0보다 커야 합니다.")
@@ -182,8 +183,8 @@ def refine_gap(cfg: ProjectConfig, cases: list[Case], step: float = 1.0, dry_run
     metric = _metric(cfg)
     gap_keys = sorted({k for c in cases for k in c.params if k.startswith("flap") and k.endswith("_gap")})
     rows = {c.name: summarize_case(cfg, c) for c in cases}
-    done = {n for n, r in rows.items() if r.get("state") == "done" and r.get("conv_state") != DIVERGED
-            and isinstance(r.get(metric), float)}
+    done = {n for n, r in rows.items() if has_result(r)}
+    points = {n: s for n, r in rows.items() if (s := case_score(cfg, r)) is not None}
     path = cfg.output_dir / GAP_REFINE_FILE
     saved = json.loads(path.read_text(encoding="utf-8"))["cases"] if path.is_file() else []
     skip = set(cfg.derived) | {"flow_angle", "rotate_aoa"}
@@ -199,7 +200,7 @@ def refine_gap(cfg: ProjectConfig, cases: list[Case], step: float = 1.0, dry_run
             groups.setdefault(key, {}).setdefault(float(c.params[gk]), []).append(c)
         for gmap in groups.values():
             gaps = sorted(gmap)
-            scores = {g: max((rows[c.name][metric] for c in cs if c.name in done), default=None)
+            scores = {g: max((points[c.name] for c in cs if c.name in points), default=None)
                       for g, cs in gmap.items()}
             scored = [g for g in gaps if scores[g] is not None]
             if len(scored) < 2:

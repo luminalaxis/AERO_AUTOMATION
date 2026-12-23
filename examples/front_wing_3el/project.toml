@@ -1,0 +1,124 @@
+# 프론트윙(지면 효과) 3단 날개 최적화: 메인 + 플랩1 + 플랩2, 움직이는 지면
+#   치수 가운데 값은 차량 데이터(MIP_EF_SIM/vehicle/README.md)의 front 장치:
+#     메인 175 / 플랩 80 / 60 mm, 각도 15 / 35°, 갭 6 / 5 mm, 오버랩 4 / 3 mm, 지상고 80 mm, NACA 4412
+#   가정값: 전체 길이 295 mm(위 치수를 가로로 편 길이), 설계 속도, 탐색 범위, 에어포일 후보. 해석 전에 실제 설계와 맞는지 확인
+#   길이 단위 mm, 뒤집힌 날개(다운포스). 메인 코드는 전체 길이에서 계산 → 코드가 길수록 유리해지는 문제를 막음
+
+[project]
+name = "front_wing_3el"
+template = "journal.jou"
+output_dir = "runs"
+max_parallel = 1
+
+[solver]
+kind = "fluent"
+mode = "2ddp"
+processes = 4
+graphics = true
+timeout_minutes = 60
+
+[constants]
+turbulence_model = "kw-sst"  # 형상 비교용. 최종 후보는 [verify]에서 transition-sst로도 확인
+downforce = true
+ground_ref = "lowest"        # 지상고 = 날개 최하단 ~ 지면
+iterations = 1000
+total_length = 295           # [mm] 전체 가로 길이 (메인 앞전 ~ 플랩2 뒷전, 받음각 0°)
+flap2_airfoil = "4412"
+flap2_gap = 5                # [mm] 넓은 탐색에서는 고정하고 [refine]에서 조절
+flap1_overlap = 4            # [mm] 메인 뒷전 x - 플랩1 앞쪽 끝 x
+flap2_overlap = 3            # [mm] 플랩1 뒷전 x - 플랩2 앞쪽 끝 x
+
+[cases]
+group = "{case_set}_{main_airfoil}_f{flap1_chord}_{flap2_chord}_h{ground_clearance}_v{speed_kmh}"
+
+[cases.sweep]                # 설계 조건은 하나만. 다른 속도·지상고는 [verify]에서 확인
+ground_clearance = [80]      # [mm]
+speed_kmh = [60]
+aoa = { start = 0, stop = 12, step = 2 }  # [deg] 메인 앞전 기준 회전, 다운포스 증가 방향 +
+
+[[cases.set]]
+label = "3el"
+name = "3el_{main_airfoil}_{flap1_airfoil}c{flap1_chord}d{flap1_deflection}g{flap1_gap}o{flap1_overlap}_{flap2_airfoil}c{flap2_chord}d{flap2_deflection}g{flap2_gap}o{flap2_overlap}_h{ground_clearance}_v{speed_kmh}_a{aoa}_{turbulence_model}"
+
+[cases.set.constants]
+base_case = "base_3el_{turbulence_model}.cas.h5"  # 경계 main, flap1, flap2, ground, inlet, outlet, top
+
+[cases.set.sweep]
+main_airfoil = ["4412", "airfoils/e423.dat", "airfoils/s1223.dat"]
+flap1_airfoil = ["4412", "airfoils/e423.dat"]
+flap1_chord = [65, 80, 95]             # [mm]
+flap1_deflection = [10, 15, 20]        # [deg] 메인 코드선 기준 절대각
+flap1_gap = [4, 6, 8]                  # [mm]
+flap2_chord = [50, 60, 70]             # [mm]
+flap2_deflection = [30, 35, 40]        # [deg] 메인 코드선 기준 절대각
+
+[derived]
+main_chord = "round(total_length + flap1_overlap + flap2_overlap - flap1_chord * cos(radians(flap1_deflection)) - flap2_chord * cos(radians(flap2_deflection)), 1)"
+chord = "main_chord / 1000"
+velocity = "speed_kmh / 3.6"
+mach = "velocity / 340.29"
+reynolds = "1.225 * velocity * chord / 1.7894e-5"
+
+[mesh]
+y_plus = 1.0
+growth_rate = 1.15
+surface_cells = 200
+flap_surface_cells = 150
+ground_upstream = 5          # 메인 앞전 ~ inlet [메인 코드]
+ground_downstream = 12       # 메인 앞전 ~ outlet [메인 코드]
+ground_height = 8            # 지면 ~ 위쪽 경계 [메인 코드]
+
+[screening]
+transition = "free"
+protect = ["*gap", "*overlap", "main_chord", "chord", "ground_clearance"]
+aoa_step = 1.0
+keep_top = 3
+keep_within = 0.05
+spot_check = 1
+prune_aoa = false            # 지면 근처에서는 저충실도 실속각이 너무 낮게 나옴 → 받음각은 CFD로 판단
+exclude = ["flap2_deflection <= flap1_deflection"]
+min_clearance = 2.0          # [mm]
+
+[results]
+report_files = ["*.out"]
+average_last = 100
+average_last_oscillating = 500
+x_param = "aoa"
+wind_axes = true
+objective = "max_force"      # 최대 다운포스 [N/m]. 메인 코드가 형상마다 달라 Cl로는 비교할 수 없음
+split_by = ["speed_kmh", "ground_clearance"]
+
+# ---------------------------------------------------------------- 1위 형상 주변 국소 탐색
+[refine]
+rounds = 6                   # 최대 반복 수
+aoa_span = 1                 # 지금 최적 받음각 앞뒤로 몇 칸씩 풀지
+
+[refine.steps]               # 변수 = [첫 간격, 최소 간격]. 지상고는 설계 변수가 아니라 조건이므로 넣지 않는다
+flap1_chord = [10, 2.5]
+flap1_deflection = [5, 1.25]
+flap1_gap = [1, 0.5]
+flap1_overlap = [2, 0.5]
+flap2_chord = [10, 2.5]
+flap2_deflection = [5, 1.25]
+flap2_gap = [1, 0.5]
+flap2_overlap = [2, 0.5]
+
+[refine.bounds]              # 변수 = [최소, 최대] (가정값)
+flap1_chord = [50, 110]
+flap1_deflection = [5, 35]
+flap1_gap = [3, 12]
+flap1_overlap = [-4, 10]
+flap2_chord = [40, 85]
+flap2_deflection = [20, 55]
+flap2_gap = [3, 12]
+flap2_overlap = [-4, 10]
+
+# ---------------------------------------------------------------- 상위 형상 최종 확인
+[verify]
+top = 3
+aoa_span = 1
+
+[verify.sweep]               # 상위 형상마다 모든 조합을 푼다 (설계 조건 밖의 속도·지상고 포함, 범위는 가정값)
+turbulence_model = ["kw-sst", "transition-sst"]
+speed_kmh = [40, 60, 100]
+ground_clearance = [60, 80, 100]

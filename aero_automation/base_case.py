@@ -12,13 +12,11 @@ import shutil
 import subprocess
 from pathlib import Path
 
-import numpy as np
-
-from .casedata import section_lines
+from .casedata import view_boxes
 from .cases import Case
 from .config import ConfigError, ProjectConfig, safe_name
 from .extrude import THICKNESS, ensure_extruded
-from .geometry import Geometry, build_geometry, n_flaps
+from .geometry import build_geometry, n_flaps
 from .meshing import INFO_FILE
 from .runner import IS_WINDOWS, _kill_tree, check_device, ensure_meshes, find_fluent, log
 
@@ -39,23 +37,6 @@ def base_targets(cfg: ProjectConfig, cases: list[Case]) -> dict[Path, Case]:
     if not out:
         raise ConfigError("케이스 변수 base_case가 없습니다 ([constants] 또는 [cases.set.constants]에 파일 이름 지정).")
     return out
-
-
-def view_boxes(geom: Geometry, chord: float) -> dict[str, list[float]]:
-    """저장 뷰 이름 → [중심 x, 중심 y, 폭, 높이] [m]. near = 날개 전체, slot = 첫 번째 갭 (단일 익형은 앞전)."""
-    xy = np.vstack([el.xy for el in geom.elements])
-    lo, hi = xy.min(0), xy.max(0)
-    ground = geom.info.get("ground_y")
-    if ground is not None:
-        lo[1] = ground
-    size = 1.3 * max(hi[0] - lo[0], (hi[1] - lo[1]) * 1.6)
-    if geom.info.get("flaps"):
-        x0, y0, x1, y1 = section_lines(geom, 1.0)["gap-1"]
-        slot, width = ((x0 + x1) / 2, (y0 + y1) / 2), 0.25
-    else:
-        slot, width = geom.elements[0].xy[geom.elements[0].le_index], 0.2
-    boxes = {"near": (*(lo + hi) / 2, size, size / 1.6), "slot": (*slot, width, width / 1.6)}
-    return {k: [float(v) * chord for v in b] for k, b in boxes.items()}
 
 
 def base_settings(zones: list[str], params: dict) -> dict:

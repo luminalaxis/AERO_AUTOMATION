@@ -9,6 +9,7 @@
     python -m aero_automation status   # 케이스별 진행 상태
     python -m aero_automation collect  # 결과 요약 CSV, 순위, 그래프 생성
     python -m aero_automation refine-gap  # 갭 세분화: CFD 1위 갭 주변을 촘촘하게 추가
+    python -m aero_automation optimize # screen부터 지역 탐색, 검증까지 한 번에 (중단하면 이어서)
     python -m aero_automation gui      # 설정 편집·실행 GUI
     python -m aero_automation base-case   # Fluent 베이스 케이스 자동 생성 (PyFluent 설치 불필요)
     python -m aero_automation report   # 끝난 케이스의 규칙 기반 해석 보고서 (HTML, PDF)
@@ -219,9 +220,9 @@ def cmd_narrow_aoa(args) -> int:
         if g["edge"]:
             edge.append(g)
     if lacking:
-        print(f"\n[참고] 대표 형상 결과가 부족해 그대로 둔 그룹 {len(lacking)}개 (run --stage1 이 끝난 뒤 다시 실행):")
+        print(f"\n[참고] 받음각을 줄이지 않고 그대로 둔 그룹 {len(lacking)}개:")
         for g in lacking[:5]:
-            print(f"  {g['group'][:90]}  (끝난 받음각 {g['n_done']}/{g['n_aoa']}개)")
+            print(f"  {g['group'][:90]}  {g['status']}  (끝난 받음각 {g['n_done']}/{g['n_aoa']}개)")
     if edge:
         print(f"\n[주의] 최대 각도가 받음각 범위 끝인 그룹 {len(edge)}개: 실제 최대는 범위 밖일 수 있습니다. "
               "[cases.sweep] aoa 범위를 넓히는 것을 검토하세요.")
@@ -249,6 +250,28 @@ def cmd_refine_gap(args) -> int:
     verb = "추가할" if r["dry_run"] else "추가한"
     print(f"\n{verb} 케이스 {r['added']}개" + ("  (--dry-run)" if r["dry_run"] else
                                              f"  → {r['file']}. 이어서 aero-auto run --priority"))
+    return 0
+
+
+def cmd_optimize(args) -> int:
+    from .optimize import optimize
+
+    cfg = load_config(args.config)
+    if args.device:
+        cfg.solver.device = args.device
+    r = optimize(cfg, jobs=args.jobs, restart=args.restart)
+    print()
+    _print_collect(r["collect"], cfg)
+    if not r["optimum"]:
+        print("\n[참고] [verify.sweep]이 없어 검증은 하지 않았습니다. 위 순위는 설계 조건 하나의 결과입니다.")
+        return 0
+    best = r["optimum"][0]
+    print(f"\n검증 결과: {r['file']}")
+    if not best["eligible"]:
+        print("[경고] 모든 검증 조건을 통과한 형상이 없습니다 (해석 실패 또는 제한 초과). "
+              "aero-auto -c verify.toml status 로 확인하세요.")
+        return 1
+    print("최종 형상: " + ", ".join(f"{k}={v}" for k, v in best.items() if v is not None and k != "eligible"))
     return 0
 
 
@@ -655,6 +678,11 @@ def main(argv=None) -> int:
     p = add("refine-gap", cmd_refine_gap, "갭 세분화: CFD 1위 갭 주변을 촘촘한 간격으로 케이스 추가")
     p.add_argument("--step", type=float, default=1.0, help="새 갭 간격 (기본 1, 길이 단위는 project.toml과 같음)")
     p.add_argument("--dry-run", action="store_true", help="결과만 보여주고 케이스는 추가하지 않음")
+    p = sub.add_parser("optimize", help="screen부터 지역 탐색, 검증까지 한 번에 실행 (중단하면 같은 명령으로 이어서)")
+    p.add_argument("-j", "--jobs", type=int, help="동시 실행 케이스 수 (라이선스 수 고려)")
+    p.add_argument("--device", choices=["cpu", "gpu"], help="이 PC에서 쓸 해석 장치 (기본: [solver] device)")
+    p.add_argument("--restart", action="store_true", help="선별부터 다시 시작 (끝난 케이스 결과는 다시 씀)")
+    p.set_defaults(func=cmd_optimize)
     p = sub.add_parser("gui", help="설정 편집·실행 GUI")
     p.set_defaults(func=cmd_gui)
     p = add("gci", cmd_gci, "메쉬 독립성 확인: mesh_level 3단계 결과로 Richardson 외삽·GCI 계산")

@@ -30,7 +30,7 @@ id = "CONV_02"
 title = "힘 변화"
 when = "force_change > 0.01"
 level = "연장 필요"
-fact = "최근 500회 평균이 직전 500회보다 {force_change:.2%} 변함 (기준 1%)"
+fact = "마지막 구간의 평균 힘이 500회당 {force_change:.2%} 변함 (기준 1%)"
 missing = "이력 부족: 반복 {iters}회 (1,000회 필요). 수렴 상태는 {conv_state}"
 
 [[reliability]]

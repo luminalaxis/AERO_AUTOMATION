@@ -24,7 +24,7 @@ FIELD_LABELS = {"airfoil": "에어포일", "chord": "코드 [mm]", "deflection":
                 "gap": "갭 [mm]", "overlap": "오버랩 [mm]"}
 NAME_PREFIX = {"main_airfoil": "", "main_chord": "c", "airfoil": "f", "chord": "c", "deflection": "d",
                "gap": "g", "overlap": "o", "ground_clearance": "h", "speed_kmh": "v", "aoa": "a"}
-COMMANDS = ["plan --dry-run", "fetch-airfoils", "screen", "mesh", "check", "run --stage1 --priority",
+COMMANDS = ["plan --dry-run", "optimize", "fetch-airfoils", "screen", "mesh", "check", "run --stage1 --priority",
             "narrow-aoa --keep 5", "run --priority", "collect", "refine-gap --dry-run", "refine-gap", "status"]
 
 
@@ -215,11 +215,12 @@ def main(config: str = "project.toml") -> None:
     t2 = ttk.Frame(nb, padding=8)
     nb.add(t2, text="조건 (지상고·받음각·속도)")
     cond_vars = {k: tk.StringVar() for k in ("ground_clearance", "aoa_start", "aoa_stop", "aoa_step",
-                                              "speed_kmh", "objective")}
+                                              "speed_kmh", "max_cda_per_m", "min_ld", "objective")}
     rear = tk.BooleanVar()
     downforce = tk.BooleanVar(value=True)
     rows2 = [("지상고 [mm] (쉼표 구분)", "ground_clearance"), ("받음각 시작 [deg]", "aoa_start"),
-             ("받음각 끝 [deg]", "aoa_stop"), ("받음각 간격 [deg]", "aoa_step"), ("속도 [km/h]", "speed_kmh")]
+             ("받음각 끝 [deg]", "aoa_stop"), ("받음각 간격 [deg]", "aoa_step"), ("속도 [km/h]", "speed_kmh"),
+             ("항력 상한 Cd × 코드 [m] (비우면 없음)", "max_cda_per_m"), ("L/D 하한 (비우면 없음)", "min_ld")]
     for i, (label, key) in enumerate(rows2):
         ttk.Label(t2, text=label).grid(row=i, column=0, sticky="w", pady=2)
         ttk.Entry(t2, textvariable=cond_vars[key], width=40).grid(row=i, column=1, sticky="w")
@@ -343,6 +344,10 @@ def main(config: str = "project.toml") -> None:
             common["speed_kmh"] = speeds
         data.setdefault("constants", {})["downforce"] = downforce.get()
         data.setdefault("results", {})["objective"] = cond_vars["objective"].get() or "max_cl"
+        for k in ("max_cda_per_m", "min_ld"):
+            data["results"].pop(k, None)
+            if text := cond_vars[k].get().strip():
+                data["results"][k] = float(text)
         sc = data.setdefault("screening", {})
         sc["exclude"] = [ln.strip() for ln in rules.get("1.0", "end").splitlines() if ln.strip()]
         sc["min_clearance"] = float(min_clear.get() or 0)
@@ -378,6 +383,8 @@ def main(config: str = "project.toml") -> None:
         cond_vars["speed_kmh"].set(format_values(common.get("speed_kmh")))
         downforce.set(bool(data.get("constants", {}).get("downforce", True)))
         cond_vars["objective"].set(data.get("results", {}).get("objective", "max_cl"))
+        for k in ("max_cda_per_m", "min_ld"):
+            cond_vars[k].set(format_values(data.get("results", {}).get(k)))
         sc = data.get("screening", {})
         rules.delete("1.0", "end")
         rules.insert("1.0", "\n".join(sc.get("exclude", [])))

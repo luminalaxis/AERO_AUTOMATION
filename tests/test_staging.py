@@ -98,7 +98,7 @@ def test_narrow_aoa_needs_stage1_results(tmp_path, capsys):
     assert cli(cfg_path, "screen") == 0
     assert cli(cfg_path, "narrow-aoa") == 0
     out = capsys.readouterr().out
-    assert "결과가 부족해 그대로 둔 그룹 1개" in out and "제외한 케이스 0개" in out
+    assert "그대로 둔 그룹 1개" in out and "데이터 부족" in out and "제외한 케이스 0개" in out
 
 
 def test_window_moves_inside_at_range_edge(tmp_path, capsys):

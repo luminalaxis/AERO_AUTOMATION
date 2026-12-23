@@ -224,3 +224,6 @@ runs/
 *.cas.h5
 *.dat.h5
 runs_*/
+
+# optimize가 만드는 검증용 프로젝트
+verify.toml

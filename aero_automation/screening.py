@@ -28,7 +28,7 @@ from pathlib import Path
 import numpy as np
 
 from .cases import Case
-from .config import OBJECTIVES, ConfigError, ProjectConfig, safe_name
+from .config import OBJECTIVES, ConfigError, ProjectConfig, ResultsConfig, safe_name
 from .geometry import build_geometry
 from .geometry import geometry_params
 from .meshing import mesh_name, single_thread_blas
@@ -148,10 +148,15 @@ def _stall_alpha(alphas: np.ndarray, sep: np.ndarray, limit: float) -> float | N
 
 
 def evaluate_geometry(params: dict, root: Path, case_alphas: list[float], re: float, mach: float,
-                      sc: ScreeningConfig, x_param: str, cache: dict | None = None) -> dict:
+                      sc: ScreeningConfig, x_param: str, cache: dict | None = None,
+                      limits: ResultsConfig | None = None) -> dict:
     """한 형상의 받음각 스윕 저충실도 해석. 실패(형상 불가)면 ConfigError.
 
     비점성 해는 Re/Mach와 무관하므로 cache에 형상별로 저장해 조건(속도)마다 재사용한다.
+
+    제한 조건([results] max_cda_per_m, min_ld)이 있으면 추정값이 제한 안에 드는 받음각에서만 최대값을 고른다.
+    저충실도 항력은 부정확하므로 드는 받음각이 없어도 형상을 불가로 처리하지 않는다: 제한에 가장 가까운 받음각의 값에
+    (제한 대비 비율 < 1)을 곱해 *_max_est 점수만 낮추고 limits_est = False 로 표시한다 (상위 계열·스팟 체크로는 남을 수 있음).
     """
     cache = {} if cache is None else cache
     ground = params.get("ground_clearance") not in (None, "")
@@ -194,30 +199,37 @@ def evaluate_geometry(params: dict, root: Path, case_alphas: list[float], re: fl
     sep = np.array([p.sep_upper[0] for p in pts])
     a_stall = _stall_alpha(grid, sep, sc.sep_limit)
     valid = [p for p in pts if a_stall is None or p.alpha <= a_stall]
-    best_cl = max(valid or pts[:1], key=lambda p: p.cl)
-    best_ld = max(valid or pts[:1], key=lambda p: p.ld)
+    valid = valid or pts[:1]
+    limits = limits or ResultsConfig()
+    ratios = [limits.limit_ratio(p.cd, p.ld, params.get("chord")) for p in valid]
+    ratio = max(ratios)
+    valid = [p for p, r in zip(valid, ratios) if r == ratio]
+    best_cl = max(valid, key=lambda p: p.cl)
+    best_ld = max(valid, key=lambda p: p.ld)
     by_alpha = {round(p.alpha, 6): p for p in pts}
     return {
         "alpha_stall_est": a_stall,
-        "cl_max_est": best_cl.cl,
+        "cl_max_est": best_cl.cl * ratio,
         f"{x_param}@cl_max_est": best_cl.alpha,
-        "ld_max_est": best_ld.ld,
+        "ld_max_est": best_ld.ld * ratio,
         f"{x_param}@ld_max_est": best_ld.alpha,
-        "flap_sep_est": max(max(p.sep_upper[1:]) for p in valid or pts[:1]) if len(geom.elements) > 1 else 0.0,
+        "flap_sep_est": max(max(p.sep_upper[1:]) for p in valid) if len(geom.elements) > 1 else 0.0,
         "min_clearance": min((f["clearance"] for f in geom.info["flaps"]), default=""),
+        **({"limits_est": bool(ratio >= 1)} if limits.has_limits else {}),
         "_polar": pts,
         "_by_alpha": by_alpha,
     }
 
 
-def _evaluate_task(gp: dict, root: Path, items: list, sc: ScreeningConfig, x_param: str) -> dict:
+def _evaluate_task(gp: dict, root: Path, items: list, sc: ScreeningConfig, x_param: str,
+                   limits: ResultsConfig) -> dict:
     """한 형상의 모든 조건 평가 (병렬 작업 단위). 반환: {그룹 키: 결과 dict 또는 오류 메시지}."""
     cache: dict = {}
     out = {}
     for key, alphas in items:
         _, _, re, mach = key
         try:
-            out[key] = evaluate_geometry(gp, root, alphas, re, mach, sc, x_param, cache)
+            out[key] = evaluate_geometry(gp, root, alphas, re, mach, sc, x_param, cache, limits)
         except ConfigError as exc:
             out[key] = str(exc)
     return out
@@ -239,6 +251,8 @@ def screen(cfg: ProjectConfig, cases: list[Case], log=print) -> dict:
     score_key = OBJECTIVES[metric] + "_est"
     if metric == "max_force" and any(not isinstance(c.params.get("chord"), (int, float)) for c in cases):
         raise ConfigError("objective = \"max_force\"에는 케이스 변수 chord [m]가 필요합니다 ([derived] 참고).")
+    if cfg.results.max_cda_per_m is not None and any(not isinstance(c.params.get("chord"), (int, float)) for c in cases):
+        raise ConfigError("[results] max_cda_per_m에는 케이스 변수 chord [m]가 필요합니다 ([derived] 참고).")
     x_param = cfg.results.x_param
     split_by = cfg.results.split_by
     if any("main_airfoil" not in c.params for c in cases):
@@ -273,7 +287,7 @@ def screen(cfg: ProjectConfig, cases: list[Case], log=print) -> dict:
         tasks.setdefault(gname, []).append(((gname, cond, re, mach), alphas))
     results: dict[tuple, dict | str] = {}
     workers = sc.workers or os.cpu_count() or 1
-    args = [(_geometry_params(groups[items[0][0]][0]), cfg.root, items, sc, x_param) for items in tasks.values()]
+    args = [(_geometry_params(groups[items[0][0]][0]), cfg.root, items, sc, x_param, cfg.results) for items in tasks.values()]
     done = 0
     if workers > 1 and len(args) > 1:
         # 작업 프로세스마다 행렬 계산(BLAS) 스레드를 1개로 제한: 그대로 두면 프로세스 수 × 코어 수만큼
@@ -462,9 +476,12 @@ def check_spot(selection: dict, ranking: list[dict]) -> list[str]:
     for s in selection.get("spot_check") or []:
         same = [r for r in ranking if r.get("geometry") and r.get(key) is not None
                 and in_condition(r, s["condition"])]
-        mine = [r for r in same if r["geometry"] == s["geometry"]]
-        others = [r[key] for r in same
-                  if (r["geometry"], tuple(sorted(s["condition"].items()))) not in spot_geoms]
+        mine = [r for r in same if r["geometry"] == s["geometry"] and r.get("feasible", True)]
+        kept = [r for r in same if (r["geometry"], tuple(sorted(s["condition"].items()))) not in spot_geoms]
+        others = [r[key] for r in kept if r.get("feasible", True)]
+        if mine and kept and not others:
+            warnings.append(f"[{condition_label(tuple(s['condition'].items()))}] 유지된 형상은 모두 제한 조건을 넘는데 스팟 체크 형상 "
+                            f"{s['geometry']}는 만족합니다. [screening] keep_within 을 늘려 다시 screen 하세요.")
         if mine and others and mine[0][key] > min(others):
             cond = condition_label(tuple(s["condition"].items()))
             warnings.append(

@@ -63,8 +63,25 @@ def section_lines(geom: Geometry, chord: float) -> dict[str, tuple[float, float,
     return {k: tuple(float(v) * chord for v in line) for k, line in lines.items()}
 
 
-def export_journal(geom: Geometry, chord: float, extruded: bool = False) -> str:
-    """extruded: 한 셀 두께 3D 메쉬 (z = 0 ~ THICKNESS). Fluent 2026 R1에서 확인한 TUI 형식. 열 순서는 Fluent가 바꾸므로 읽을 때 머리글을 쓴다."""
+def view_boxes(geom: Geometry, chord: float) -> dict[str, list[float]]:
+    """저장 뷰 이름 → [중심 x, 중심 y, 폭, 높이] [m]. near = 날개 전체, slot = 첫 번째 갭 (단일 익형은 앞전)."""
+    xy = np.vstack([el.xy for el in geom.elements])
+    lo, hi = xy.min(0), xy.max(0)
+    ground = geom.info.get("ground_y")
+    if ground is not None:
+        lo[1] = ground
+    size = 1.3 * max(hi[0] - lo[0], (hi[1] - lo[1]) * 1.6)
+    if geom.info.get("flaps"):
+        x0, y0, x1, y1 = section_lines(geom, 1.0)["gap-1"]
+        slot, width = ((x0 + x1) / 2, (y0 + y1) / 2), 0.25
+    else:
+        slot, width = geom.elements[0].xy[geom.elements[0].le_index], 0.2
+    boxes = {"near": (*(lo + hi) / 2, size, size / 1.6), "slot": (*slot, width, width / 1.6)}
+    return {k: [float(v) * chord for v in b] for k, b in boxes.items()}
+
+
+def export_journal(geom: Geometry, chord: float, extruded: bool = False, views: bool = False) -> str:
+    """extruded: 한 셀 두께 3D 메쉬 (z = 0 ~ THICKNESS). views: 저장 뷰(near, slot)를 이 형상에 맞게 바꾼다. Fluent 2026 R1에서 확인한 TUI 형식. 열 순서는 Fluent가 바꾸므로 읽을 때 머리글을 쓴다."""
     names = [el.name for el in geom.elements]
     z = f" {THICKNESS / 2:g}" if extruded else ""
     out = ["; aero-auto가 만든 분석 데이터 내보내기 (직접 고치지 마세요)"]
@@ -78,6 +95,12 @@ def export_journal(geom: Geometry, chord: float, extruded: bool = False) -> str:
         out.append(f'/file/export/ascii "section_{n}.csv" "{n}" () yes total-pressure x-velocity y-velocity () no')
     out.append(f'/report/forces/wall-forces no {" ".join(names)} () 1 0{" 0" if extruded else ""} yes "forces.txt"')
     out.append('/report/fluxes/mass-flow yes yes "mass.txt"')
+    if views:  # 베이스 케이스의 뷰는 형상·받음각 하나에 맞춘 것이라 다른 케이스에서는 갭이 화면을 벗어난다
+        z0 = THICKNESS if extruded else 0
+        out.append("/views/camera/projection orthographic")
+        for n, (x, y, w, h) in view_boxes(geom, chord).items():
+            out += [f"/views/camera/target {x:.8g} {y:.8g} {z0:g}", f"/views/camera/position {x:.8g} {y:.8g} {z0 + 1:g}",
+                    "/views/camera/up-vector 0 1 0", f"/views/camera/field {w:.8g} {h:.8g}", f'/views/save-view "{n}"']
     return "\n".join(out) + "\n"
 
 

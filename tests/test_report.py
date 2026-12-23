@@ -132,9 +132,32 @@ def test_export_journal_covers_every_file(geom):
     text = export_journal(geom, CHORD)
     for name in ("surface_main.csv", "surface_flap1.csv", "section_wake-4.csv", "section_gap-1.csv", "forces.txt", "mass.txt"):
         assert f'"{name}"' in text
+    assert "/views/" not in text  # 그래픽 없이(-g) 실행하면 뷰 명령을 쓸 수 없다
     assert ".out" not in text and "surface_ground" not in text  # .out은 힘 이력으로 읽힌다
     x0, y0, x1, y1 = section_lines(geom, CHORD)["gap-1"]
     assert math.hypot(x1 - x0, y1 - y0) == pytest.approx(0.006, rel=0.02)  # 지정한 갭 6 mm
+
+
+def _cameras(text):
+    """저장 뷰 이름 → (중심 xyz, 폭·높이)."""
+    found = re.findall(r'target (.+)\n.*\n.*\n/views/camera/field (.+)\n/views/save-view "(.+)"', text)
+    return {n: ([float(v) for v in t.split()], [float(v) for v in f.split()]) for t, f, n in found}
+
+
+@pytest.mark.parametrize("extra", [{}, {"ground_clearance": 40}])
+def test_views_follow_the_gap_of_each_case(tmp_path, extra):
+    centers = []
+    for aoa in (0, 16):
+        g = build_geometry({**PARAMS, **extra, "rotate_aoa": True, "aoa": aoa}, tmp_path)
+        cams = _cameras(export_journal(g, CHORD, extruded=True, views=True))
+        assert set(cams) == {"near", "slot"}
+        (x, y, z), (w, h) = cams["slot"]
+        x0, y0, x1, y1 = section_lines(g, CHORD)["gap-1"]
+        assert z == 1.0 and abs(x - (x0 + x1) / 2) < 1e-6 and abs(y - (y0 + y1) / 2) < 1e-6
+        centers.append((y, h))
+    assert abs(centers[0][0] - centers[1][0]) > centers[0][1] / 2  # 뷰를 고정하면 화면을 벗어나는 차이
+    single = build_geometry({"main_airfoil": "0012", "main_chord": 300}, tmp_path)
+    assert set(_cameras(export_journal(single, CHORD, views=True))) == {"near", "slot"}
 
 
 # ---------------------------------------------------------------- 지표
@@ -222,7 +245,12 @@ def test_loads_drag_and_wake(tmp_path, geom):
 
 def test_force_change_needs_1000_iterations():
     assert force_change(history(999)) is None and force_change(None) is None
-    assert force_change(history(1200, 2.0, 2.03)) == pytest.approx(0.015)
+    assert force_change(history(2000, 2.0, 2.03)) == pytest.approx(0.015)
+    n = np.arange(1000)
+    settled = 2.0 * (1 - np.exp(-n / 40))  # 200회쯤 안정: 초기 흔들림은 판정에 넣지 않는다
+    assert force_change((settled, np.full(1000, 0.05))) < 1e-3
+    drift = 2.0 + 8e-5 * n  # 500회마다 약 2%씩 계속 변함
+    assert force_change((drift, np.full(1000, 0.05))) == pytest.approx(0.04 / 2.05, rel=0.02)
     assert force_change(history(1200, 1e-5, 2e-5)) < 0.01  # 대칭 익형 0°처럼 Cl이 0에 가까운 경우
 
 
@@ -234,7 +262,7 @@ def test_reliability_catches_each_bad_case(tmp_path, geom, rules):
 
     assert found() == set()
     assert found(info={"min_orthogonal_quality": 0.099}) == {"MESH_01"}
-    assert found(hist=history(1200, 2.0, 2.03)) == {"CONV_02"}
+    assert found(hist=history(2000, 2.0, 2.03)) == {"CONV_02"}
     assert found(mass_net=0.2) == {"MASS_01"}
     assert found(main={"yplus": 5.0}, flap1={"yplus": 5.0}) == {"YPLUS_01"}
     ground = build_geometry({**PARAMS, "ground_clearance": 40, "aoa": 4}, tmp_path)

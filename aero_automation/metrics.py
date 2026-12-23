@@ -12,7 +12,7 @@ import numpy as np
 from .casedata import CaseData
 from .geometry import Element, Geometry
 
-HISTORY_WINDOW = 500   # 힘 변화를 비교하는 평균 구간 (최근 500회 대 직전 500회)
+HISTORY_WINDOW = 500   # 힘 변화를 비교하는 평균 구간의 최대 길이
 MIN_RUN = 3            # 전단응력 부호가 이 개수 이상 이어져야 박리·재부착으로 본다 (한두 셀의 잡음 제외)
 STAGNATION_SKIP = 0.01 # 정체점에서 이 거리[코드] 안쪽의 부호 변화는 무시
 TE_LIMIT = 0.985       # 이보다 뒤(x/c)는 뒷전 면의 영향이라 판정에 쓰지 않는다
@@ -141,13 +141,16 @@ def _wake(data: CaseData, q: float, chord: float) -> dict:
 
 
 def force_change(history) -> float | None:
-    """최근 500회 평균이 직전 500회 평균보다 얼마나 변했는지 (Cl, Cd 중 큰 쪽의 비율). 1,000회 미만이면 None."""
+    """마지막 두 구간의 평균이 500회당 얼마나 변했는지 (Cl, Cd 중 큰 쪽의 비율). 1,000회 미만이면 None.
+
+    구간은 500회, 2,000회보다 짧으면 이력의 1/4 (앞 절반은 초기화 직후의 흔들림이라 쓰지 않는다)."""
     if history is None or len(history[0]) < 2 * HISTORY_WINDOW:
         return None
+    window = min(HISTORY_WINDOW, len(history[0]) // 4)
     changes = []
     for h, floor in zip(history, COEF_FLOOR):
-        new, old = np.mean(h[-HISTORY_WINDOW:]), np.mean(h[-2 * HISTORY_WINDOW:-HISTORY_WINDOW])
-        changes.append(abs(new - old) / max(abs(old), floor))
+        new, old = np.mean(h[-window:]), np.mean(h[-2 * window:-window])
+        changes.append(abs(new - old) / max(abs(old), floor) * HISTORY_WINDOW / window)
     return float(max(changes))
 
 
